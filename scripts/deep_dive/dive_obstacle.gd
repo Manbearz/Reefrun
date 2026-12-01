@@ -1,7 +1,7 @@
 class_name DiveObstacle
 extends Node2D
 
-const SPRITE_SLOTS := 4
+const SPRITE_SLOTS := 12
 const HIT_SLOTS := 2
 
 var kind := ""
@@ -26,7 +26,6 @@ var _circles: Array[CircleShape2D] = []
 var _rest: Array[Vector2] = []
 var _drift_t := 0.0
 var _drift_amp := 0.0
-var _bob := 0.0
 var _built := false
 var _y := 0.0
 var _hit_token: Array[int] = []
@@ -34,6 +33,34 @@ var _slot_armed: Array[bool] = []
 var _safe_lane := DeepDiveConfig.CENTER_LANE
 var _safe_span := 1
 var _has_band := false
+var _drift_slot := -1
+var _gap_guard := 18.0
+var hit_slot := -1
+var hit_asset := ""
+var hit_fish := Vector2(-1.0, -1.0)
+var hit_texel := Vector2i(-1, -1)
+var _note_texel := false
+var _passage := Vector2(-1.0, -1.0)
+var _passage_key := -99999.0
+var _passage_runs := 0
+
+const ART_ALPHA := 0.12
+const FORGIVE := 4.0
+const SWEEP_STEP := 8.0
+const SWEEP_CAP := 24
+
+static var _masks: Dictionary = {}
+# Solid approved art. Bubbles are not masks. One entry is built per loading
+# frame, then every dive reuses this cache.
+const MASK_IDS: PackedStringArray = [
+	"rock_b", "rock_c", "rock_d", "rock_e", "rock_f",
+	"net_a", "net_b", "net_c", "net_d",
+	"planks",
+	"mine_a", "mine_b", "mine_c",
+]
+static var _warm_ids: PackedStringArray = PackedStringArray()
+static var _warm_tries: Dictionary = {}
+static var _warm_started := false
 
 
 func _ready() -> void:
@@ -70,19 +97,42 @@ func present(spec: Dictionary) -> void:
 	_safe_span = clampi(int(spec.get("span", 1)), 1, DeepDiveConfig.LANE_COUNT)
 	_drift_t = 0.0
 	_drift_amp = float(spec.get("drift", 0.0))
-	_bob = float(int(spec.get("variant", 0))) * 0.65
+	_drift_slot = -1
+	_gap_guard = 18.0
+	_drift_amp = 0.0
+	hit_slot = -1
+	hit_asset = ""
+	hit_fish = Vector2(-1.0, -1.0)
+	hit_texel = Vector2i(-1, -1)
+	_safe_span = 1
+	var window := DeepDiveConfig.lane_window(_safe_lane)
+	gap_x = window.x
+	gap_w = window.y
+	_passage = Vector2(-1.0, -1.0)
+	_passage_key = -99999.0
+	_passage_runs = 0
 	_hide_all()
-	match kind:
-		"pillar":
-			_layout_pillar(spec)
-		"mine":
-			_layout_mine(spec)
-		"jelly":
-			_layout_jelly(spec)
-		"wreck":
-			_layout_wreck(spec)
-		_:
-			_layout_net(spec)
+	# The course still schedules a jelly slot so later dives keep the same
+	# random stream. The picture and the hit are a mine.
+	if kind == "jelly":
+		kind = "mine"
+	var template := str(spec.get("template", ""))
+	if template == "":
+		match kind:
+			"pillar":
+				template = "rock"
+			"mine":
+				template = "mine"
+			"wreck":
+				template = "plank"
+			_:
+				template = "net"
+	_paint_lanes(template, int(spec.get("variant", 0)))
+	_seal()
+
+
+func safe_lane() -> int:
+	return _safe_lane
 
 
 func deactivate() -> void:
@@ -92,6 +142,11 @@ func deactivate() -> void:
 	passed = true
 	occupied = PackedInt32Array()
 	_has_band = false
+	hit_slot = -1
+	hit_asset = ""
+	_passage = Vector2(-1.0, -1.0)
+	_passage_key = -99999.0
+	_passage_runs = 0
 	_hide_all()
 
 
@@ -104,6 +159,384 @@ func hits_player(player_lane: int, fish_y: float) -> bool:
 		return false
 	var reach := band_half + DeepDiveConfig.fish_half_y()
 	return absf(position.y + band_center - fish_y) <= reach
+
+
+# Death is the fish circle overlapping opaque pixels. The opening rectangle is
+# only the layout gap; transparent corners, net holes, and plank arches are
+# not solid. prev_x and scroll sweep the move so a hitch cannot tunnel a rope
+# or skip a rock. A few pixels of the circle are ignored so a graze on a
+# single texel does not kill.
+func clips_body(fish_x: float, fish_y: float, prev_x: float = -1.0, scroll: float = 0.0) -> bool:
+	hit_slot = -1
+	hit_asset = ""
+	hit_texel = Vector2i(-1, -1)
+	_note_texel = true
+	if not active or not lethal or fish_x < 0.0:
+		_note_texel = false
+		return false
+	var from_x := fish_x if prev_x < 0.0 else prev_x
+	var travel := maxf(absf(fish_x - from_x), absf(scroll))
+	var steps := 1
+	if travel > SWEEP_STEP:
+		steps = mini(int(ceil(travel / SWEEP_STEP)), SWEEP_CAP)
+	var radius := _hit_radius()
+	for i in steps + 1:
+		var u := float(i) / float(steps)
+		var x := lerpf(from_x, fish_x, u)
+		var y := fish_y - scroll * (1.0 - u)
+		if _circle_hits(x, y, radius, true):
+			hit_fish = Vector2(x, y)
+			_note_texel = false
+			return true
+	_note_texel = false
+	return false
+
+
+func overlaps_art(fish_x: float, fish_y: float, radius: float) -> bool:
+	return _circle_hits(fish_x, fish_y, radius)
+
+
+func _hit_radius() -> float:
+	return maxf(DeepDiveConfig.fish_half_y() - FORGIVE, 8.0)
+
+
+func solid_world() -> Vector2:
+	for i in _sprites.size():
+		var spr := _sprites[i]
+		if not _solid_sprite(spr):
+			continue
+		var mask: Dictionary = _mask(spr.texture)
+		var w := int(mask["w"])
+		var h := int(mask["h"])
+		var bytes: PackedByteArray = mask["px"]
+		var step := 3
+		for y in range(0, h, step):
+			var row := y * w
+			for x in range(0, w, step):
+				if bytes[row + x] == 0:
+					continue
+				return _pixel_world(spr, float(x) + 0.5, float(y) + 0.5)
+	return Vector2(-1.0, -1.0)
+
+
+func clear_world() -> Vector2:
+	var radius := _hit_radius()
+	for i in _sprites.size():
+		var spr := _sprites[i]
+		if not _solid_sprite(spr):
+			continue
+		var mask: Dictionary = _mask(spr.texture)
+		var w := int(mask["w"])
+		var h := int(mask["h"])
+		var bytes: PackedByteArray = mask["px"]
+		var step := 4
+		for y in range(0, h, step):
+			var row := y * w
+			for x in range(0, w, step):
+				if bytes[row + x] != 0:
+					continue
+				var world := _pixel_world(spr, float(x) + 0.5, float(y) + 0.5)
+				if not _circle_hits(world.x, world.y, radius):
+					return world
+	return Vector2(-1.0, -1.0)
+
+
+func passage_span(fish_y: float) -> Vector2:
+	_measure_passage(fish_y)
+	return _passage
+
+
+func passage_count(fish_y: float) -> int:
+	_measure_passage(fish_y)
+	return _passage_runs
+
+
+func _measure_passage(fish_y: float) -> void:
+	var key := roundf(fish_y - position.y)
+	if is_equal_approx(key, _passage_key):
+		return
+	var radius := _hit_radius()
+	var run_start := -1.0
+	var best := Vector2(-1.0, -1.0)
+	var best_w := -1.0
+	var runs := 0
+	var center := gap_x + gap_w * 0.5
+	var x := radius
+	var limit := RR.VIEW_W - radius
+	var step := 8.0
+	while x <= limit:
+		if _circle_hits(x, fish_y, radius):
+			if run_start >= 0.0:
+				var span := Vector2(run_start, x - step)
+				var width := span.y - span.x
+				runs += 1
+				if center >= span.x - step and center <= span.y + step and width > best_w:
+					best = span
+					best_w = width
+				run_start = -1.0
+		elif run_start < 0.0:
+			run_start = x
+		x += step
+	if run_start >= 0.0:
+		var tail := Vector2(run_start, x - step)
+		runs += 1
+		if center >= tail.x - step and center <= tail.y + step:
+			best = tail
+	_passage = best
+	_passage_runs = runs
+	_passage_key = key
+
+
+func asset_label() -> String:
+	var names: PackedStringArray = PackedStringArray()
+	for spr in _sprites:
+		if not spr.visible or spr.texture == null:
+			continue
+		var file := spr.texture.resource_path.get_file().get_basename()
+		if names.has(file):
+			continue
+		names.append(file)
+	return ", ".join(names)
+
+
+func paint_collision(canvas: CanvasItem, fish_y: float) -> void:
+	var origin := position
+	for i in _sprites.size():
+		var spr := _sprites[i]
+		if not _solid_sprite(spr):
+			continue
+		var mask: Dictionary = _mask(spr.texture)
+		var cells: PackedVector2Array = mask["outline"]
+		var cell := float(mask["cell"])
+		var color := Color(1.0, 0.16, 0.12, 0.95) if i == hit_slot else Color(0.25, 0.95, 0.35, 0.9)
+		var width := 2.4 if i == hit_slot else 1.4
+		for px in cells:
+			var world := origin + _pixel_local(spr, px.x, px.y)
+			var half := cell * absf(spr.scale.x) * 0.5
+			canvas.draw_rect(Rect2(world.x - half, world.y - half, half * 2.0, half * 2.0), color, false, width)
+	var span := passage_span(fish_y)
+	if span.x >= 0.0:
+		var top := origin.y + band_center - band_half
+		var height := maxf(band_half * 2.0, 8.0)
+		canvas.draw_rect(Rect2(origin.x + span.x, top, maxf(span.y - span.x, 2.0), height), Color(0.25, 0.55, 1.0, 0.28), true)
+	if hit_slot >= 0:
+		canvas.draw_arc(hit_fish, 10.0, 0.0, TAU, 16, Color(1.0, 0.1, 0.08, 0.95), 2.5)
+
+
+func _solid_sprite(spr: Sprite2D) -> bool:
+	if spr == null or not spr.visible or spr.texture == null:
+		return false
+	return not spr.texture.resource_path.get_file().begins_with("bubbles")
+
+
+func _circle_hits(world_x: float, world_y: float, radius: float, record := false) -> bool:
+	var local := Vector2(world_x, world_y - position.y)
+	for i in _sprites.size():
+		var spr := _sprites[i]
+		if not _solid_sprite(spr):
+			continue
+		if not _sprite_reaches(spr, local, radius):
+			continue
+		if _sprite_circle(spr, local, radius):
+			if record:
+				hit_slot = i
+				hit_asset = spr.texture.resource_path.get_file().get_basename()
+			return true
+	return false
+
+
+func _sprite_reaches(spr: Sprite2D, local: Vector2, radius: float) -> bool:
+	var scale := absf(spr.scale.x)
+	var half := Vector2(float(spr.texture.get_width()) * scale * 0.5, float(spr.texture.get_height()) * scale * 0.5)
+	return local.distance_to(spr.position) <= half.length() + radius
+
+
+func _sprite_circle(spr: Sprite2D, local: Vector2, radius: float) -> bool:
+	var scale := maxf(absf(spr.scale.x), 0.001)
+	var delta := local - spr.position
+	delta = delta.rotated(-spr.rotation)
+	delta /= scale
+	if spr.flip_h:
+		delta.x = -delta.x
+	var mask: Dictionary = _mask(spr.texture)
+	var w := int(mask["w"])
+	var h := int(mask["h"])
+	var bytes: PackedByteArray = mask["px"]
+	if not _coarse_hit(mask, delta, radius / scale):
+		return false
+	var cx := delta.x + float(w) * 0.5
+	var cy := delta.y + float(h) * 0.5
+	var rad := radius / scale
+	var rad2 := rad * rad
+	var x0 := int(floor(cx - rad))
+	var x1 := int(ceil(cx + rad))
+	var y0 := int(floor(cy - rad))
+	var y1 := int(ceil(cy + rad))
+	var step := 1
+	for y in range(y0, y1 + 1, step):
+		for x in range(x0, x1 + 1, step):
+			var dx := float(x) + 0.5 - cx
+			var dy := float(y) + 0.5 - cy
+			if dx * dx + dy * dy > rad2:
+				continue
+			if _byte_solid(bytes, w, h, x, y) or _byte_solid(bytes, w, h, x + 1, y) or _byte_solid(bytes, w, h, x, y + 1) or _byte_solid(bytes, w, h, x + 1, y + 1):
+				if _note_texel and hit_texel.x < 0:
+					hit_texel = Vector2i(x, y)
+				return true
+	return false
+
+
+func _coarse_hit(mask: Dictionary, delta: Vector2, rad: float) -> bool:
+	var coarse: PackedByteArray = mask["coarse"]
+	var cw := int(mask["cw"])
+	var ch := int(mask["ch"])
+	var cell := float(mask["cell"])
+	var cx := delta.x + float(mask["w"]) * 0.5
+	var cy := delta.y + float(mask["h"]) * 0.5
+	var x0 := int(floor((cx - rad) / cell))
+	var x1 := int(floor((cx + rad) / cell))
+	var y0 := int(floor((cy - rad) / cell))
+	var y1 := int(floor((cy + rad) / cell))
+	var rad2 := (rad + cell) * (rad + cell)
+	for y in range(y0, y1 + 1):
+		if y < 0 or y >= ch:
+			continue
+		var row := y * cw
+		for x in range(x0, x1 + 1):
+			if x < 0 or x >= cw or coarse[row + x] == 0:
+				continue
+			var dx := (float(x) + 0.5) * cell - cx
+			var dy := (float(y) + 0.5) * cell - cy
+			if dx * dx + dy * dy <= rad2:
+				return true
+	return false
+
+
+func _byte_solid(bytes: PackedByteArray, w: int, h: int, x: int, y: int) -> bool:
+	if x < 0 or y < 0 or x >= w or y >= h:
+		return false
+	return bytes[y * w + x] != 0
+
+
+func _pixel_world(spr: Sprite2D, px: float, py: float) -> Vector2:
+	return position + _pixel_local(spr, px, py)
+
+
+func _pixel_local(spr: Sprite2D, px: float, py: float) -> Vector2:
+	var local := Vector2(px - float(spr.texture.get_width()) * 0.5, py - float(spr.texture.get_height()) * 0.5)
+	if spr.flip_h:
+		local.x = -local.x
+	local *= spr.scale
+	local = local.rotated(spr.rotation)
+	return spr.position + local
+
+
+static func start_mask_warm() -> void:
+	if _warm_started:
+		return
+	_warm_started = true
+	for id in MASK_IDS:
+		var path := "res://assets/deep_dive/%s.png" % id
+		if not ResourceLoader.exists(path):
+			continue
+		_warm_ids.append(id)
+
+
+static func masks_ready() -> bool:
+	return _warm_started and _warm_ids.is_empty()
+
+
+# One texture per call so the loading bar can keep moving. Uses the same
+# load() path as gameplay. An unreadable image is not stored.
+static func warm_one_mask() -> bool:
+	start_mask_warm()
+	if _warm_ids.is_empty():
+		return true
+	var id := str(_warm_ids[0])
+	var tex := DiveAssets.tex(id)
+	if tex != null:
+		_mask(tex)
+	if tex == null or not _masks.has(tex.resource_path):
+		var tries := int(_warm_tries.get(id, 0)) + 1
+		_warm_tries[id] = tries
+		if tries < 3:
+			return false
+	_warm_ids.remove_at(0)
+	return _warm_ids.is_empty()
+
+
+# Direct scene launches skip the loading screen. This finishes the same cache
+# before the first dive. The loading screen leaves the queue empty, so a
+# normal boot does not build anything again.
+static func finish_mask_warm() -> void:
+	start_mask_warm()
+	var spins := 0
+	while not _warm_ids.is_empty() and spins < 80:
+		spins += 1
+		var before := _warm_ids.size()
+		warm_one_mask()
+		if _warm_ids.size() == before:
+			OS.delay_msec(1)
+
+
+static func _mask(tex: Texture2D) -> Dictionary:
+	var path := tex.resource_path
+	if _masks.has(path):
+		return _masks[path]
+	var image := tex.get_image()
+	if image == null:
+		return {"w": 1, "h": 1, "px": PackedByteArray([0]), "outline": PackedVector2Array(), "cell": 4, "cw": 1, "ch": 1, "coarse": PackedByteArray([0])}
+	if image.is_compressed():
+		image.decompress()
+	var w := maxi(image.get_width(), 1)
+	var h := maxi(image.get_height(), 1)
+	var bytes := PackedByteArray()
+	bytes.resize(w * h)
+	if image != null:
+		for y in h:
+			var row := y * w
+			for x in w:
+				bytes[row + x] = 1 if image.get_pixel(x, y).a > ART_ALPHA else 0
+	var cell := 4
+	var cw := maxi(int(ceil(float(w) / float(cell))), 1)
+	var ch := maxi(int(ceil(float(h) / float(cell))), 1)
+	var coarse := PackedByteArray()
+	coarse.resize(cw * ch)
+	var outline := PackedVector2Array()
+	for y in range(0, h, cell):
+		for x in range(0, w, cell):
+			var solid := false
+			for yy in range(y, mini(y + cell, h)):
+				var row := yy * w
+				for xx in range(x, mini(x + cell, w)):
+					if bytes[row + xx] != 0:
+						solid = true
+						break
+				if solid:
+					break
+			if solid:
+				coarse[(y / cell) * cw + (x / cell)] = 1
+			if bytes[y * w + x] == 0:
+				continue
+			var edge := x == 0 or y == 0 or x + cell >= w or y + cell >= h
+			if not edge:
+				edge = bytes[y * w + maxi(x - cell, 0)] == 0 or bytes[y * w + mini(x + cell, w - 1)] == 0
+				edge = edge or bytes[maxi(y - cell, 0) * w + x] == 0 or bytes[mini(y + cell, h - 1) * w + x] == 0
+			if edge:
+				outline.append(Vector2(float(x) + float(cell) * 0.5, float(y) + float(cell) * 0.5))
+	var packed := {"w": w, "h": h, "px": bytes, "outline": outline, "cell": cell, "cw": cw, "ch": ch, "coarse": coarse}
+	_masks[path] = packed
+	return packed
+
+
+func visual_covers(x: float) -> bool:
+	for spr in _sprites:
+		if not spr.visible or spr.texture == null:
+			continue
+		var rect := _sprite_rect(spr)
+		if x >= rect.position.x - 2.0 and x <= rect.position.x + rect.size.x + 2.0:
+			return true
+	return false
 
 
 func set_lethal(on: bool) -> void:
@@ -121,22 +554,18 @@ func tick_local(delta: float) -> void:
 	if not active:
 		return
 	_drift_t += delta
-	var sway := 0.0
-	if kind == "mine" or kind == "jelly":
-		sway = sin(_drift_t * 1.15) * _drift_amp
-	var bob := 0.0
-	if kind == "jelly":
-		bob = sin(_drift_t * 2.2 + _bob) * 9.0
-	for i in _sprites.size():
-		if not _sprites[i].visible:
-			continue
-		var rest := _rest[i]
-		var nx := rest.x
-		if kind == "mine" or kind == "jelly":
-			nx = _keep_out_of_gap(rest.x + sway, rest.x)
-		_sprites[i].position = Vector2(roundf(nx), roundf(rest.y + bob))
-		if (kind == "mine" or kind == "jelly") and i < _slot_armed.size() and _slot_armed[i]:
-			_hits[i].position = _sprites[i].position
+	if _drift_slot < 0 or _drift_slot >= _sprites.size():
+		return
+	var spr := _sprites[_drift_slot]
+	if not spr.visible:
+		return
+	var rest := _rest[_drift_slot]
+	var sway := sin(_drift_t * 1.15) * _drift_amp
+	var nx := _keep_out_of_gap(rest.x + sway, rest.x)
+	spr.position = Vector2(roundf(nx), roundf(rest.y))
+	_passage = Vector2(-1.0, -1.0)
+	_passage_key = -99999.0
+	_passage_runs = 0
 
 
 func _alloc() -> void:
@@ -180,6 +609,122 @@ func _hide_all() -> void:
 		spr.flip_h = false
 	for i in _hits.size():
 		_arm_slot(i, false)
+
+
+# One approved sprite centered on each blocked lane. A second piece covers
+# holes in nets, plank arches, and mines. Nothing is placed in the open lane,
+# and nothing is an invisible wall.
+func _paint_lanes(template: String, variant: int) -> void:
+	var safe := _safe_lane
+	var slot := 0
+	var mine_lane := _mine_lane(template, safe)
+	for lane in range(1, DeepDiveConfig.LANE_COUNT + 1):
+		if lane == safe:
+			continue
+		for id in _lane_pieces(template, lane, safe, variant, lane == mine_lane):
+			if slot >= SPRITE_SLOTS:
+				break
+			_seat_lane(slot, id, lane, safe)
+			slot += 1
+	_hold_lanes(template, variant, slot)
+
+
+func _lane_pieces(template: String, lane: int, safe: int, variant: int, with_mine: bool) -> PackedStringArray:
+	var left := lane < safe
+	var rock := DiveAssets.rock_id(variant + lane, left)
+	var net := DiveAssets.net_id(variant + lane)
+	var mine := DiveAssets.mine_id(variant + lane)
+	var pieces := PackedStringArray()
+	match template:
+		"rock", "mine_rock":
+			pieces.append(rock)
+		"plank", "plank_mine":
+			pieces.append("planks")
+			pieces.append(rock)
+		"mine":
+			pieces.append(mine)
+		_:
+			pieces.append(net)
+			pieces.append(rock)
+	if with_mine and template != "mine":
+		pieces.append(mine)
+	return pieces
+
+
+func _mine_lane(template: String, safe: int) -> int:
+	if template != "mine" and template != "mine_rock" and template != "mine_net" and template != "plank_mine":
+		return -1
+	if safe != 1:
+		return 1
+	return DeepDiveConfig.LANE_COUNT
+
+
+func _seat_lane(slot: int, id: String, lane: int, safe: int) -> void:
+	var tex := DiveAssets.tex(id)
+	if tex == null:
+		return
+	var left := lane < safe
+	var rot := 0.0
+	var flip := false
+	if id == "planks":
+		rot = 0.22 if left else -0.22
+	elif not id.begins_with("mine"):
+		flip = not left
+	var half := _lane_half_room(lane, safe)
+	var wide := _bounds_width(tex, 1.0, rot)
+	# Fill the lane column. Scale stays uniform, so the picture is not stretched.
+	var scale := clampf((half * 2.0) / maxf(wide, 1.0), 0.28, 2.4)
+	_show(slot, tex, Vector2(DeepDiveConfig.lane_center(lane), 0.0), Vector2.ONE * scale, flip, rot)
+
+
+func _lane_half_room(lane: int, safe: int) -> float:
+	var center := DeepDiveConfig.lane_center(lane)
+	var safe_center := DeepDiveConfig.lane_center(safe)
+	var boundary := safe_center - DeepDiveConfig.LANE_GAP * 0.5
+	if lane > safe:
+		boundary = safe_center + DeepDiveConfig.LANE_GAP * 0.5
+	var toward := absf(center - boundary) - 6.0
+	var screen := minf(center - 2.0, RR.VIEW_W - 2.0 - center)
+	return maxf(18.0, minf(toward, screen))
+
+
+func _hold_lanes(template: String, variant: int, slot: int) -> void:
+	var safe := _safe_lane
+	var radius := _hit_radius()
+	var y := global_position.y
+	for _pass in 4:
+		if overlaps_art(DeepDiveConfig.lane_center(safe), y, radius):
+			_shrink_beside(safe, 0.86)
+		var open := false
+		for lane in range(1, DeepDiveConfig.LANE_COUNT + 1):
+			if lane == safe:
+				continue
+			if overlaps_art(DeepDiveConfig.lane_center(lane), y, radius):
+				continue
+			open = true
+			if slot >= 10:
+				continue
+			var filler := DiveAssets.rock_id(variant + lane + 2, lane > safe)
+			if template == "mine":
+				filler = DiveAssets.mine_id(variant + lane + 1)
+			_seat_lane(slot, filler, lane, safe)
+			slot += 1
+		if not open and not overlaps_art(DeepDiveConfig.lane_center(safe), y, radius):
+			return
+
+
+func _shrink_beside(safe: int, factor: float) -> void:
+	var boundary_left := DeepDiveConfig.lane_center(safe) - DeepDiveConfig.LANE_GAP * 0.5
+	var boundary_right := DeepDiveConfig.lane_center(safe) + DeepDiveConfig.LANE_GAP * 0.5
+	for spr in _sprites:
+		if not spr.visible:
+			continue
+		var beside := spr.position.x <= boundary_left or spr.position.x >= boundary_right
+		if not beside:
+			continue
+		if absf(spr.position.x - DeepDiveConfig.lane_center(safe)) > DeepDiveConfig.LANE_GAP * 1.6:
+			continue
+		spr.scale *= factor
 
 
 func _show(slot: int, texture: Texture2D, at: Vector2, scale: Vector2, flip := false, rot := 0.0) -> void:
@@ -259,147 +804,300 @@ func _cover(x0: float, x1: float, y_center: float, half_h: float) -> void:
 
 
 func _keep_out_of_gap(x: float, rest_x: float) -> float:
-	var guard := 18.0
+	var guard := maxf(_gap_guard, 8.0)
 	if rest_x <= gap_x + gap_w * 0.5:
 		return minf(x, gap_x - guard)
 	return maxf(x, gap_x + gap_w + guard)
 
 
-func _layout_net(spec: Dictionary) -> void:
-	var tex := DiveAssets.tex(DiveAssets.net_id(int(spec.get("variant", 0))))
-	if tex == null:
+func _seal() -> void:
+	occupied = PackedInt32Array()
+	var top := 0.0
+	var bot := 0.0
+	var any := false
+	for spr in _sprites:
+		if not spr.visible or spr.texture == null:
+			continue
+		var rect := _sprite_rect(spr)
+		if not any:
+			top = rect.position.y
+			bot = rect.position.y + rect.size.y
+			any = true
+		else:
+			top = minf(top, rect.position.y)
+			bot = maxf(bot, rect.position.y + rect.size.y)
+	if not any:
+		_has_band = false
 		return
-	var src_w := float(tex.get_width())
-	var src_h := float(tex.get_height())
-	_fit_span(0, tex, 0.0, gap_x, src_w, src_h, false)
-	_fit_span(1, tex, gap_x + gap_w, RR.VIEW_W, src_w, src_h, true)
+	# A lane is blocked when a fish resting on its center does not fit in the
+	# one opening. The opening itself can sit between the lane marks.
+	var radius := DeepDiveConfig.fish_half_y()
+	for lane in range(1, DeepDiveConfig.LANE_COUNT + 1):
+		var center := DeepDiveConfig.lane_center(lane)
+		var fits := center - radius >= gap_x - 0.01 and center + radius <= gap_x + gap_w + 0.01
+		if not fits:
+			occupied.append(lane)
+	band_center = (top + bot) * 0.5
+	band_half = maxf((bot - top) * 0.5, 24.0)
+	_has_band = true
 
 
-func _fit_span(slot: int, tex: Texture2D, left: float, right: float, src_w: float, src_h: float, flip: bool) -> void:
-	var span := right - left
-	if span < 36.0:
-		return
-	var scale_x := clampf(span / src_w, 0.55, 1.3)
-	var scale := Vector2(scale_x, clampf(scale_x, 0.7, 1.05))
-	var center_x := (left + right) * 0.5
-	_show(slot, tex, Vector2(center_x, 0.0), scale, flip)
-	var drawn_w := src_w * scale_x
-	var drawn_h := src_h * scale.y
-	_cover(center_x - drawn_w * 0.5, center_x + drawn_w * 0.5, 6.0, drawn_h * 0.21)
+func _walls_rock(spec: Dictionary) -> void:
+	var variant := int(spec.get("variant", 0))
+	_paint_side(0.0, gap_x, 0, 5, _rock_names(variant, true), false, 0.0, 1.0, false)
+	_paint_side(gap_x + gap_w, RR.VIEW_W, 5, 5, _rock_names(variant, false), true, 0.0, 1.0, false)
 
 
-func _layout_pillar(spec: Dictionary) -> void:
-	var side := clampi(int(spec.get("side", 2)), 0, 2)
-	if side == 2 and gap_w >= 150.0 and gap_w <= 250.0 and int(spec.get("variant", 0)) % 3 == 0:
-		if _layout_arch():
-			return
-	var tex := DiveAssets.tex(DiveAssets.rock_id(int(spec.get("variant", 0))))
-	if tex == null:
-		return
-	var placed := 0
-	if side != 1:
-		placed = _place_rock(placed, tex, true)
-	if side != 0 and placed < HIT_SLOTS:
-		_place_rock(placed, tex, false)
+func _walls_net(spec: Dictionary) -> void:
+	var id := DiveAssets.net_id(int(spec.get("variant", 0)))
+	_paint_side(0.0, gap_x, 0, 5, [id], false, 0.0, 1.0, false)
+	_paint_side(gap_x + gap_w, RR.VIEW_W, 5, 5, [id], true, 0.0, 1.0, false)
 
 
-func _layout_arch() -> bool:
-	var tex := DiveAssets.tex("arch")
-	if tex == null:
-		return false
-	var mouth := 0.36
-	var scale := clampf(gap_w / (float(tex.get_width()) * mouth), 0.8, 1.45)
-	var display_w := float(tex.get_width()) * scale
-	var display_h := float(tex.get_height()) * scale
-	var center := gap_x + gap_w * 0.5
-	_show(0, tex, Vector2(center, -display_h * 0.08), Vector2.ONE * scale)
-	var stone_h := display_h * 0.46
-	var side_w := maxf((display_w - gap_w) * 0.42, 18.0)
-	var left_x := center - gap_w * 0.5 - side_w * 0.5 - 8.0
-	var right_x := center + gap_w * 0.5 + side_w * 0.5 + 8.0
-	var band_y := -display_h * 0.16
-	_cover(left_x - side_w * 0.5, left_x + side_w * 0.5, band_y, stone_h * 0.5)
-	_cover(right_x - side_w * 0.5, right_x + side_w * 0.5, band_y, stone_h * 0.5)
-	return true
-
-
-func _place_rock(slot: int, tex: Texture2D, left: bool) -> int:
-	var width := float(tex.get_width())
-	var height := float(tex.get_height())
-	var room := (gap_x - 28.0) if left else (RR.VIEW_W - (gap_x + gap_w) - 28.0)
-	var hit_w := minf(width * 0.62, maxf(room, 18.0))
-	var hit_center := (gap_x - 14.0 - hit_w * 0.5) if left else (gap_x + gap_w + 14.0 + hit_w * 0.5)
-	hit_center = clampf(hit_center, hit_w * 0.5 + 4.0, RR.VIEW_W - hit_w * 0.5 - 4.0)
-	_show(slot, tex, Vector2(hit_center, 10.0), Vector2.ONE, not left)
-	_cover(hit_center - hit_w * 0.5, hit_center + hit_w * 0.5, 10.0, height * 0.35)
-	return slot + 1
-
-
-func _layout_mine(spec: Dictionary) -> void:
-	var id := DiveAssets.mine_id(int(spec.get("variant", 0)))
-	var tex := DiveAssets.tex(id)
-	if tex == null:
-		return
-	var chain := id.begins_with("mine_chain")
-	var scale := 0.92 if chain else 1.0
-	var focus := -float(tex.get_height()) * scale * 0.2 if chain else 0.0
-	var radius := float(tex.get_width()) * scale * (0.3 if chain else 0.32)
-	var slots: Array[bool] = []
-	var side := int(spec.get("side", 0))
-	if side != 1 and gap_x > 70.0:
-		slots.append(true)
-	if side != 0 and RR.VIEW_W - (gap_x + gap_w) > 70.0:
-		slots.append(false)
-	if slots.is_empty():
-		slots.append(gap_x > RR.VIEW_W * 0.5)
-	for i in mini(slots.size(), HIT_SLOTS):
-		var left: bool = slots[i]
-		var zone_l := 18.0 if left else gap_x + gap_w + 18.0
-		var zone_r := gap_x - 18.0 if left else RR.VIEW_W - 18.0
-		var x := (zone_l + zone_r) * 0.5
-		_show(i, tex, Vector2(x, focus), Vector2.ONE * scale)
-		_cover(x - radius, x + radius, focus, radius)
-
-
-func _layout_jelly(spec: Dictionary) -> void:
-	var tex := DiveAssets.tex(DiveAssets.jelly_id(int(spec.get("variant", 0))))
-	if tex == null:
-		return
-	var left := int(spec.get("side", 0)) != 1
-	var zone_l := 16.0 if left else gap_x + gap_w + 16.0
-	var zone_r := gap_x - 16.0 if left else RR.VIEW_W - 16.0
-	if zone_r - zone_l < 24.0:
-		left = gap_x > RR.VIEW_W * 0.5
-		zone_l = 16.0 if left else gap_x + gap_w + 16.0
-		zone_r = gap_x - 16.0 if left else RR.VIEW_W - 16.0
-	var x := (zone_l + zone_r) * 0.5
-	_show(0, tex, Vector2(x, 0.0), Vector2.ONE)
-	var bell := float(tex.get_width()) * 0.3
-	_cover(x - bell, x + bell, float(tex.get_height()) * 0.08, bell)
-
-
-func _layout_wreck(spec: Dictionary) -> void:
-	var planks := int(spec.get("variant", 0)) % 2 == 0
-	var tex := DiveAssets.tex("planks" if planks else "spears")
-	if tex == null:
-		return
-	var left := int(spec.get("side", 0)) == 0
-	var scale := 0.92 if planks else 0.84
-	var width := float(tex.get_width()) * scale
-	var height := float(tex.get_height()) * scale
-	var x := gap_x - width * 0.28 if left else gap_x + gap_w + width * 0.28
-	x = clampf(x, 30.0, RR.VIEW_W - 30.0)
-	var rot := 0.22 if left else -0.22
-	if not planks:
-		rot = 0.0
-	_show(0, tex, Vector2(x, 0.0), Vector2.ONE * scale, not left and not planks, rot if planks else 0.0)
-	var hit_w := width * (0.62 if planks else 0.7)
-	var hit_h := height * (0.42 if planks else 0.55)
-	if left:
-		x = minf(x, gap_x - 14.0 - hit_w * 0.5)
+func _walls_mixed(spec: Dictionary) -> void:
+	var variant := int(spec.get("variant", 0))
+	var id := DiveAssets.net_id(variant)
+	if int(spec.get("side", 0)) == 1:
+		_paint_side(0.0, gap_x, 0, 5, [id], false, 0.0, 1.0, false)
+		_paint_side(gap_x + gap_w, RR.VIEW_W, 5, 5, _rock_names(variant, false), true, 0.0, 1.0, false)
 	else:
-		x = maxf(x, gap_x + gap_w + 14.0 + hit_w * 0.5)
-	x = clampf(x, hit_w * 0.5 + 4.0, RR.VIEW_W - hit_w * 0.5 - 4.0)
-	_sprites[0].position = Vector2(x, 0.0)
-	_rest[0] = _sprites[0].position
-	_cover(x - hit_w * 0.5, x + hit_w * 0.5, 0.0, hit_h * 0.5)
+		_paint_side(0.0, gap_x, 0, 5, _rock_names(variant, true), false, 0.0, 1.0, false)
+		_paint_side(gap_x + gap_w, RR.VIEW_W, 5, 5, [id], true, 0.0, 1.0, false)
+
+
+func _walls_plank(spec: Dictionary) -> void:
+	var left_first := int(spec.get("side", 0)) != 1
+	if left_first:
+		_paint_side(0.0, gap_x, 0, 5, ["planks"], false, 0.22, 0.92, false)
+		_paint_side(gap_x + gap_w, RR.VIEW_W, 5, 5, ["planks"], false, -0.22, 0.92, false)
+	else:
+		_paint_side(gap_x + gap_w, RR.VIEW_W, 0, 5, ["planks"], false, -0.22, 0.92, false)
+		_paint_side(0.0, gap_x, 5, 5, ["planks"], false, 0.22, 0.92, false)
+
+
+func _walls_mine(spec: Dictionary) -> void:
+	var names: Array = []
+	var variant := int(spec.get("variant", 0))
+	for i in 5:
+		names.append(DiveAssets.mine_id(variant + i))
+	_paint_side(0.0, gap_x, 0, 5, names, false, 0.0, 1.0, true)
+	_paint_side(gap_x + gap_w, RR.VIEW_W, 5, 5, names, false, 0.0, 1.0, true)
+
+
+func _rock_names(variant: int, left: bool) -> Array:
+	var names: Array = []
+	for i in 5:
+		names.append(DiveAssets.rock_id(variant + i, left))
+	return names
+
+
+# Fill [x0, x1] with whole sprites at one uniform scale. lock_scale keeps
+# mines at their native size and overlaps them instead of shrinking a row.
+func _paint_side(x0: float, x1: float, slot0: int, slot_count: int, ids: Array, flip: bool, rot: float, base_scale: float, lock_scale: bool) -> void:
+	var span := x1 - x0
+	if span < 8.0 or slot_count < 1 or ids.is_empty():
+		return
+	var textures: Array[Texture2D] = []
+	var widths: Array[float] = []
+	var unit := 0.0
+	var count := 0
+	while count < slot_count:
+		var tex := DiveAssets.tex(str(ids[count % ids.size()]))
+		if tex == null:
+			break
+		var piece := _bounds_width(tex, base_scale, rot)
+		if piece < 1.0:
+			break
+		# A rotated plank's box is mostly empty corner. Pack on the wood so
+		# neighbors overlap and the arch does not leave a second passage.
+		var pack := piece * (0.70 if absf(rot) > 0.05 else 1.0)
+		if count > 0 and unit >= span:
+			break
+		textures.append(tex)
+		widths.append(pack)
+		unit += pack
+		count += 1
+	if count == 0 or unit < 1.0:
+		return
+	var scale_mul := 1.0
+	if lock_scale:
+		if unit < span - 1.0 or (count == 1 and unit > span):
+			scale_mul = span / unit
+	else:
+		scale_mul = span / unit
+		if scale_mul > 1.6:
+			scale_mul = 1.6
+	var drawn_sum := 0.0
+	var drawn: Array[float] = []
+	for w in widths:
+		var dw := float(w) * scale_mul
+		drawn.append(dw)
+		drawn_sum += dw
+	var overlap := 0.0
+	if count > 1 and drawn_sum > span:
+		overlap = (drawn_sum - span) / float(count - 1)
+	var x := x0
+	for i in count:
+		var dw: float = drawn[i]
+		var center := x + dw * 0.5
+		var sc := base_scale * scale_mul
+		_show(slot0 + i, textures[i], Vector2(center, 0.0), Vector2.ONE * sc, flip, rot)
+		x += dw - overlap
+	var last := slot0 + count - 1
+	if last < 0 or last >= _sprites.size() or not _sprites[last].visible:
+		return
+	var half := _sprite_half_width(_sprites[last])
+	var shift := x1 - (_sprites[last].position.x + half)
+	if absf(shift) > 0.01 and absf(shift) <= 3.0 and absf(rot) <= 0.05:
+		var nx := _sprites[last].position.x + shift
+		_sprites[last].position.x = roundf(nx)
+		_rest[last].x = _sprites[last].position.x
+	if absf(rot) > 0.05:
+		_seat_wood(slot0, count, x0, x1)
+
+
+func _seat_wood(slot0: int, count: int, x0: float, x1: float) -> void:
+	var facing_right := x1 <= gap_x + 1.0
+	var left_limit := (x0 + 2.0) if facing_right else (x0 + 6.0)
+	var right_limit := (x1 - 6.0) if facing_right else (x1 - 2.0)
+	var span := _side_wood(slot0, count)
+	if span.y <= span.x:
+		return
+	var room := right_limit - left_limit
+	var wood_w := span.y - span.x
+	if wood_w > room and wood_w > 8.0:
+		var mul := room / wood_w
+		var pivot := (span.x + span.y) * 0.5
+		for i in count:
+			var spr := _sprites[slot0 + i]
+			if not spr.visible:
+				continue
+			spr.scale *= mul
+			spr.position.x = pivot + (spr.position.x - pivot) * mul
+			_rest[slot0 + i].x = spr.position.x
+		span = _side_wood(slot0, count)
+	var nudge := 0.0
+	if span.x < left_limit:
+		nudge = left_limit - span.x
+	elif span.y > right_limit:
+		nudge = right_limit - span.y
+	if absf(nudge) < 0.5:
+		return
+	for i in count:
+		var spr := _sprites[slot0 + i]
+		if not spr.visible:
+			continue
+		spr.position.x = roundf(spr.position.x + nudge)
+		_rest[slot0 + i].x = spr.position.x
+
+
+func _side_wood(slot0: int, count: int) -> Vector2:
+	var left := 100000.0
+	var right := -100000.0
+	var any := false
+	for i in count:
+		var spr := _sprites[slot0 + i]
+		if not _solid_sprite(spr):
+			continue
+		any = true
+		left = minf(left, _wood_edge(spr, false))
+		right = maxf(right, _wood_edge(spr, true))
+	if not any:
+		return Vector2.ZERO
+	return Vector2(left, right)
+
+
+func _wood_edge(spr: Sprite2D, right: bool) -> float:
+	var mask: Dictionary = _mask(spr.texture)
+	var w := int(mask["w"])
+	var h := int(mask["h"])
+	var bytes: PackedByteArray = mask["px"]
+	var edge := -100000.0 if right else 100000.0
+	var step := 2
+	for y in range(0, h, step):
+		var row := y * w
+		for x in range(0, w, step):
+			if bytes[row + x] == 0:
+				continue
+			var wx := _pixel_local(spr, float(x), float(y)).x
+			edge = maxf(edge, wx) if right else minf(edge, wx)
+	return edge
+
+
+func opaque_span() -> Vector2:
+	var left := 100000.0
+	var right := -100000.0
+	var any := false
+	for spr in _sprites:
+		if not _solid_sprite(spr):
+			continue
+		any = true
+		left = minf(left, _wood_edge(spr, false))
+		right = maxf(right, _wood_edge(spr, true))
+	if not any:
+		return Vector2.ZERO
+	return Vector2(left, right)
+
+
+func art_gap_intrusion() -> float:
+	var deepest := 0.0
+	for spr in _sprites:
+		if not _solid_sprite(spr):
+			continue
+		var mask: Dictionary = _mask(spr.texture)
+		var w := int(mask["w"])
+		var h := int(mask["h"])
+		var bytes: PackedByteArray = mask["px"]
+		var step := 4
+		for y in range(0, h, step):
+			var row := y * w
+			for x in range(0, w, step):
+				if bytes[row + x] == 0:
+					continue
+				var wx := _pixel_local(spr, float(x), float(y)).x
+				if wx > gap_x and wx < gap_x + gap_w:
+					var into := minf(wx - gap_x, gap_x + gap_w - wx)
+					deepest = maxf(deepest, into)
+	return deepest
+
+
+func _place_mine(spec: Dictionary) -> void:
+	var tex := DiveAssets.tex(DiveAssets.mine_id(int(spec.get("variant", 0))))
+	if tex == null:
+		return
+	var half := float(tex.get_width()) * 0.5
+	var drift := maxf(_drift_amp, 0.0)
+	var left_room := gap_x
+	var right_room := RR.VIEW_W - (gap_x + gap_w)
+	var on_left := left_room >= right_room
+	var inner := (gap_x - half - drift) if on_left else (gap_x + gap_w + half + drift)
+	var outer := (half + 4.0) if on_left else (RR.VIEW_W - half - 4.0)
+	if on_left and inner < outer:
+		return
+	if not on_left and inner > outer:
+		return
+	_show(10, tex, Vector2(inner, 0.0), Vector2.ONE, false, 0.0)
+	_drift_slot = 10
+	_gap_guard = half
+
+
+func _bounds_width(tex: Texture2D, scale: float, rot: float) -> float:
+	var w := float(tex.get_width()) * scale
+	var h := float(tex.get_height()) * scale
+	return w * absf(cos(rot)) + h * absf(sin(rot))
+
+
+func _sprite_half_width(spr: Sprite2D) -> float:
+	if spr.texture == null:
+		return 0.0
+	return _bounds_width(spr.texture, absf(spr.scale.x), spr.rotation) * 0.5
+
+
+func _sprite_rect(spr: Sprite2D) -> Rect2:
+	var hw := _sprite_half_width(spr)
+	var w := float(spr.texture.get_width()) * absf(spr.scale.x)
+	var h := float(spr.texture.get_height()) * absf(spr.scale.y)
+	var c := absf(cos(spr.rotation))
+	var s := absf(sin(spr.rotation))
+	var hh := (w * s + h * c) * 0.5
+	return Rect2(spr.position.x - hw, spr.position.y - hh, hw * 2.0, hh * 2.0)

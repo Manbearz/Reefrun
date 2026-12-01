@@ -67,8 +67,21 @@ var _spike_worst := {
 }
 var _spike_reported := false
 var phantoms: PackedInt32Array = PackedInt32Array()
-var visual_scroll := 0.0
-var world_scroll := 0.0
+# Last physics step of scroll. Rendering blends only this step, so a hitch
+# cannot leave the art permanently ahead of the hitboxes.
+var _scroll_step := 0.0
+var _ground_scroll := 0.0
+var _world_bias := 0.0
+var _run_ground_locked := false
+var _record_next_integration := false
+var _ghost_write_pending := false
+var _leaving_tree := false
+var _app_inactive := false
+var _suppress_flap_frames := 0
+var _drop_resume_backlog := false
+var _restore_step_cap := false
+var _physics_step_cap := 8
+var _death_textures_warm := false
 var _harpoons: Array = []
 var _pipes_until_harpoon := RR.HARPOON_EVERY
 var _harpoon_beat := 0
@@ -192,6 +205,7 @@ var _count_cue := 0
 var _whoosh_dive := -1
 var _survived_cue := false
 var _dive_ghosts_hidden := false
+var _dive_panel: DiveTestPanel
 
 
 func _ready() -> void:
@@ -201,6 +215,12 @@ func _ready() -> void:
 		return
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
+	_physics_step_cap = maxi(Engine.max_physics_steps_per_frame, 1)
+	if GameSession.has_method("set_swim_save_hold"):
+		GameSession.set_swim_save_hold(true)
+	# The loading screen already built these. A direct launch finishes the
+	# same cache here, before the first dive frame.
+	DiveObstacle.finish_mask_warm()
 	# The previous scene's plate bake must not run on the load frame.
 	_plate_quiet_frames = 20
 	ButtonFeedbackScript.defer_heavy_plates = true
@@ -210,6 +230,8 @@ func _ready() -> void:
 	if sprites and sprites.has_method("start_gameplay"):
 		sprites.start_gameplay()
 	cosmetic_rng.randomize()
+	if DiveTestMode.engaged():
+		GameSession.prepare_dive_test(DiveTestMode.seed)
 	GameSession.ensure_challenge()
 	_ghost_match = GhostMatchScript.new()
 	world = ReefWorld.new()
@@ -245,6 +267,8 @@ func _ready() -> void:
 		get_viewport().size_changed.connect(_sync_screen_layout)
 	_build_pause()
 	_prewarm_pipes()
+	if DiveTestMode.engaged():
+		_apply_dive_test_course()
 	_prime_opening_pipes()
 	_sync_screen_layout()
 	_setup_harpoons()
@@ -256,10 +280,20 @@ func _ready() -> void:
 	add_child(_share_service)
 	_share_service.share_finished.connect(_on_share_finished)
 	_begin_lobby()
+	if DiveTestMode.engaged():
+		_mount_dive_test_panel()
 	var vp := get_viewport()
 	vp.snap_2d_transforms_to_pixel = false
 	vp.snap_2d_vertices_to_pixel = false
 	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
+	if DiveTestMode.engaged():
+		_attach_ghosts([])
+		_roster_ready = true
+		_in_lobby = false
+		if hud:
+			hud.set_lobby(false, 0)
+		_begin_run()
+		return
 	var runs: Array = await _load_roster()
 	if not is_inside_tree():
 		return
@@ -410,7 +444,55 @@ func _configure_web_touch() -> void:
 	)
 
 
+func _notification(what: int) -> void:
+	# Headless runs have no window focus. A device still pauses on the notifications below.
+	if DisplayServer.get_name() == "headless":
+		return
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_on_app_inactive()
+	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		_on_app_active()
+
+
+func _reward_showing() -> bool:
+	var ads := get_node_or_null("/root/RewardedAds")
+	return ads != null and ads.has_method("is_show_active") and bool(ads.is_show_active())
+
+
+func _on_app_inactive() -> void:
+	if _app_inactive:
+		return
+	_app_inactive = true
+	# The resume tap is for the pause button, not another flap.
+	_suppress_flap_frames = 3
+	_drop_resume_backlog = true
+	_physics_step_cap = maxi(_physics_step_cap, 1)
+	Engine.max_physics_steps_per_frame = 1
+	var sfx := get_node_or_null("/root/Sfx")
+	if sfx and sfx.has_method("set_suspended") and not _reward_showing():
+		sfx.set_suspended(true)
+	if GameSession.has_method("flush_pending_save"):
+		GameSession.flush_pending_save()
+	# A rewarded ad owns the tree until it closes. Daily attempt state is left as it is.
+	if finished or _reward_showing():
+		return
+	if not paused:
+		_set_paused(true)
+
+
+func _on_app_active() -> void:
+	if not _app_inactive:
+		return
+	_app_inactive = false
+	_suppress_flap_frames = 3
+	var sfx := get_node_or_null("/root/Sfx")
+	if sfx and sfx.has_method("set_suspended"):
+		sfx.set_suspended(false)
+
+
 func _input(event: InputEvent) -> void:
+	if _dive_test_input(event):
+		return
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
 		if _route_dive_pointer(event):
 			return
@@ -536,6 +618,8 @@ func _press_button_in(node: Node, pos: Vector2) -> bool:
 
 
 func _try_player_flap() -> void:
+	if _suppress_flap_frames > 0:
+		return
 	if finished or paused:
 		return
 	if _events_on() and _events.suppresses_flap():
@@ -547,7 +631,12 @@ func _try_player_flap() -> void:
 		_pending_start_flap = true
 		return
 	player.flap(true)
-	_recorded_flaps.append(match_tick)
+	# The opening flap is applied before the first tick. Later flaps are
+	# integrated on the next physics step, so record that step.
+	var recorded := match_tick
+	if _record_next_integration:
+		recorded = match_tick + 1
+	_recorded_flaps.append(recorded)
 
 
 func _begin_run() -> void:
@@ -560,6 +649,7 @@ func _begin_run() -> void:
 	_mission_track = (
 		GameSession.match_mode == GameSession.MODE_UNLIMITED
 		and not GameSession.practice_daily
+		and not DiveTestMode.engaged()
 	)
 	_mission_run_id = ""
 	_mission_seconds = 0.0
@@ -582,8 +672,11 @@ func _begin_run() -> void:
 	if GameSession.match_mode == GameSession.MODE_DAILY:
 		print("[daily] gameplay run_started seed=%d pipes=%d" % [GameSession.course_seed, layout.size()])
 	match_tick = 0
+	_record_next_integration = false
 	_eat_emulated_mouse = false
-	visual_scroll = scroll
+	_world_bias = _ground_scroll - scroll
+	_run_ground_locked = true
+	_scroll_step = 0.0
 	player.reset_for_match()
 	player.started = true
 	for ghost in ghosts:
@@ -628,6 +721,7 @@ func _mission_allowed() -> bool:
 	return (
 		GameSession.match_mode == GameSession.MODE_UNLIMITED
 		and not GameSession.practice_daily
+		and not DiveTestMode.engaged()
 	)
 
 
@@ -777,15 +871,17 @@ func _tick_countdown(delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	if paused:
 		return
+	var scrolled := false
 	# The fish keeps tipping with the reef. Spawns, scoring, ghosts, and the
 	# dive sim wait so the tumble frame is not also a simulation frame.
 	if _death_tumble:
 		if started and not finished:
-			scroll += RR.PIPE_SPEED * delta
-			if course:
-				course.position.x = -scroll
+			_advance_course_scroll(delta)
+			scrolled = true
 			if _harpoon_live() or _harpoon_beat != 0:
 				_tick_harpoons(delta)
+		if not scrolled:
+			_scroll_step = 0.0
 		if player:
 			player.tick(delta)
 		return
@@ -795,7 +891,7 @@ func _physics_process(delta: float) -> void:
 		if _harpoon_live():
 			_tick_harpoons(delta)
 		_sync_events()
-	var diving := _events_on() and _events.blocks_swim()
+	var diving := _dive_holding()
 	if started and not finished:
 		if _mission_track and player != null and player.alive:
 			_mission_seconds += delta
@@ -803,9 +899,10 @@ func _physics_process(delta: float) -> void:
 				_mission_dive_seconds += delta
 		if not diving:
 			match_tick += 1
+			_record_next_integration = true
 			_advance_playback()
-			scroll += RR.PIPE_SPEED * delta
-			course.position.x = -scroll
+			_advance_course_scroll(delta)
+			scrolled = true
 		if _can_spawn_pipes():
 			_spawn_pipes()
 		_cull_pipes()
@@ -820,6 +917,8 @@ func _physics_process(delta: float) -> void:
 			if _scoring_open():
 				_score_pipes()
 		_sample_perf()
+	if not scrolled:
+		_scroll_step = 0.0
 	if diving:
 		_present_dive()
 	player.tick(delta)
@@ -828,6 +927,30 @@ func _physics_process(delta: float) -> void:
 			if ghost.alive:
 				ghost.tick(delta)
 	_debug_ghost_playback()
+
+
+func _dive_holding() -> bool:
+	return _events_on() and _events.blocks_swim()
+
+
+func _advance_course_scroll(delta: float) -> void:
+	var step := RR.PIPE_SPEED * delta
+	scroll += step
+	_scroll_step = step
+	if course:
+		course.position.x = -scroll
+
+
+func _present_course() -> void:
+	var moving := started and not finished and not paused and not _dive_holding()
+	var fraction := 0.0
+	if moving and is_inside_tree():
+		fraction = Engine.get_physics_interpolation_fraction()
+	var shown := RR.presented_course_scroll(scroll, _scroll_step, fraction, moving)
+	if course_draw:
+		course_draw.position.x = -shown
+	if world:
+		world.follow(shown + _world_bias if _run_ground_locked else _ground_scroll)
 
 
 func _process(delta: float) -> void:
@@ -843,23 +966,25 @@ func _process(delta: float) -> void:
 			_warmup.visible = false
 			if hud:
 				hud.hide_prewarm()
-	var dive_hold := _events_on() and _events.blocks_swim()
+	var dive_hold := _dive_holding()
 	if world:
 		var fall := 0.0
 		if dive_hold and _dive_field:
 			fall = _dive_field.fall_speed()
 		world.set_dive_fall(fall)
-	if not finished and not paused and not dive_hold:
-		world_scroll += RR.PIPE_SPEED * delta
-	if started and not finished and not paused and not dive_hold:
-		visual_scroll += RR.PIPE_SPEED * delta
-		if _harpoon_beat == 2:
-			for spear in _harpoons:
-				spear.tick_warn(delta)
+	if not _run_ground_locked and not finished and not paused and not dive_hold:
+		_ground_scroll += RR.PIPE_SPEED * delta
+	if _suppress_flap_frames > 0:
+		_suppress_flap_frames -= 1
+	if _restore_step_cap:
+		_restore_step_cap = false
+		Engine.max_physics_steps_per_frame = _physics_step_cap
+	if started and not finished and not paused and not dive_hold and _harpoon_beat == 2:
+		for spear in _harpoons:
+			spear.tick_warn(delta)
+	_present_course()
 	if paused:
 		return
-	course_draw.position.x = -visual_scroll
-	world.follow(world_scroll)
 	world.tick_decor(delta)
 	_feed_wait = maxf(_feed_wait - delta, 0.0)
 	if _in_lobby:
@@ -1070,7 +1195,7 @@ func _on_ghost_died(ghost: ReefFish) -> void:
 
 func _note_personal_best() -> void:
 	# Practice runs never record. Compare before record_run stores the new best.
-	if GameSession.practice_daily:
+	if GameSession.practice_daily or DiveTestMode.engaged():
 		_wipe_new_best = false
 		return
 	_wipe_new_best = score > GameSession.best_score
@@ -1108,7 +1233,7 @@ func _on_player_died() -> void:
 	# Disk, mission refresh, and the next ad request stay out of the tumble.
 	# The card still appears after DEATH_CARD_DELAY. The save runs once the
 	# card has been drawn, so quitting on the menu button cannot skip it.
-	if not GameSession.practice_daily:
+	if not GameSession.practice_daily and not DiveTestMode.engaged():
 		_death_persist_rank = rank
 		_death_persist_remaining = remaining
 		_death_persist_pending = true
@@ -1123,8 +1248,9 @@ func _persist_death_result() -> void:
 	_death_persist_pending = false
 	var started := Time.get_ticks_usec()
 	GameSession.begin_save_batch()
-	_save_ghost_run()
-	_death_log("ghost", started)
+	# The ghost file is the heavy write. The score and the coins land first.
+	_ghost_write_pending = true
+	_death_log("ghost_deferred", started)
 	if _mission_track:
 		GameSession.remember_mission_run(_mission_run_id, score, int(_mission_seconds), _run_coins, _mission_dive_facts())
 	_death_log("missions", started)
@@ -1134,6 +1260,19 @@ func _persist_death_result() -> void:
 	_death_log("save", started)
 	if RewardedAds.has_method("note_death"):
 		RewardedAds.note_death("persist")
+	if _leaving_tree or not is_inside_tree():
+		_flush_ghost_write()
+		return
+	get_tree().process_frame.connect(_flush_ghost_write, CONNECT_ONE_SHOT)
+
+
+func _flush_ghost_write() -> void:
+	if not _ghost_write_pending:
+		return
+	_ghost_write_pending = false
+	var started := Time.get_ticks_usec()
+	_save_ghost_run()
+	_death_log("ghost", started)
 
 
 func _death_log(stage: String, origin_usec: int) -> void:
@@ -1150,6 +1289,14 @@ func _prepare_death_assets() -> void:
 	var sprites := get_node_or_null("/root/Sprites")
 	if sprites == null:
 		return
+	if not _death_textures_warm and (_in_lobby or not started):
+		for id in ["splash_b", "death_overlay", "btn_main_menu", "btn_share_small", "coin_ad_overlay", "alpha_slash"]:
+			sprites.tex(id)
+		for digit in 10:
+			sprites.tex("num_white_%d" % digit)
+		_death_textures_warm = true
+		if hud and hud.has_method("prewarm_results_glyphs"):
+			hud.prewarm_results_glyphs()
 	if not _death_assets_ready and (_in_lobby or not started):
 		if sprites.peek("splash_b") == null:
 			sprites.tex("splash_b")
@@ -1303,6 +1450,7 @@ func _log_scene_boundary(kind: String) -> void:
 
 
 func _exit_tree() -> void:
+	_leaving_tree = true
 	_death_tumble = false
 	# Keep the static baker paused across the scene change. The next scene
 	# releases it after its own quiet frames.
@@ -1311,6 +1459,9 @@ func _exit_tree() -> void:
 	# A menu tap on the first card frame is deferred until after this save.
 	if _death_persist_pending:
 		_persist_death_result()
+	_flush_ghost_write()
+	if GameSession.has_method("set_swim_save_hold"):
+		GameSession.set_swim_save_hold(false)
 	if _death_hold:
 		_end_death_hold()
 	if debug_skip_ready:
@@ -2047,7 +2198,7 @@ func _open_share_overlay() -> void:
 	_share_layer.add_child(_share_progress)
 	_bind_share_rewards()
 	var backend := get_node_or_null("/root/Backend")
-	if backend and backend.has_method("refresh_share_rewards"):
+	if backend and backend.has_method("refresh_share_rewards") and not DiveTestMode.engaged():
 		backend.refresh_share_rewards()
 
 
@@ -2207,6 +2358,9 @@ func _on_share_finished(_status: String) -> void:
 
 func _retry() -> void:
 	get_tree().paused = false
+	if DiveTestMode.engaged():
+		get_tree().reload_current_scene.call_deferred()
+		return
 	if GameSession.editor_daily_test_enabled():
 		if GameSession.editor_daily_test_lives <= 0:
 			_menu()
@@ -2226,8 +2380,103 @@ func _retry() -> void:
 	get_tree().reload_current_scene.call_deferred()
 
 
+func _dive_test_input(event: InputEvent) -> bool:
+	if not DiveTestMode.allowed():
+		return false
+	if event is InputEventKey and event.pressed and not event.echo:
+		var key := event as InputEventKey
+		var code := key.keycode if key.keycode != KEY_NONE else key.physical_keycode
+		if key.ctrl_pressed and key.shift_pressed and code == KEY_8 and DiveTestMode.engaged() and _dive_panel:
+			_dive_panel.visible = not _dive_panel.visible
+			_mark_input_handled()
+			return true
+	if _dive_panel == null or not _dive_panel.visible:
+		return false
+	var point := Vector2.ZERO
+	var pointed := false
+	if event is InputEventMouseButton or event is InputEventMouseMotion:
+		point = event.position
+		pointed = true
+	elif event is InputEventScreenTouch or event is InputEventScreenDrag:
+		point = event.position
+		pointed = true
+	if pointed and _dive_panel.covers(point):
+		# Leave the event unhandled so the panel button receives it.
+		return true
+	return false
+
+
+func _mount_dive_test_panel() -> void:
+	if not DiveTestMode.engaged() or _dive_panel != null:
+		return
+	_dive_panel = DiveTestPanel.new()
+	add_child(_dive_panel)
+	_dive_panel.bind(self)
+
+
+func _apply_dive_test_course() -> void:
+	if not DiveTestMode.engaged():
+		return
+	var pipe := DiveTestMode.pipe_for_level(DiveTestMode.level)
+	var guard := 0
+	while layout.size() <= pipe + 3 and guard < 8:
+		guard += 1
+		var before := layout.size()
+		_ensure_course_ahead()
+		if layout.size() == before:
+			break
+	spawn_index = mini(pipe, layout.size())
+	if spawn_index < layout.size():
+		scroll = maxf(0.0, float(layout[spawn_index]["x"]) - RR.VIEW_W - 160.0)
+	score = pipe
+	if player:
+		player.pipes_cleared = score
+	if _events:
+		_events.editor_arm_dive(DiveTestMode.level)
+
+
+func dive_test_pause() -> void:
+	if not DiveTestMode.engaged():
+		return
+	_set_paused(not paused)
+	if _dive_panel:
+		_dive_panel._refresh()
+
+
+func dive_test_restart() -> void:
+	if not DiveTestMode.engaged():
+		return
+	get_tree().paused = false
+	paused = false
+	get_tree().reload_current_scene.call_deferred()
+
+
+func dive_test_leave() -> void:
+	_menu()
+
+
+func dive_test_redraw() -> void:
+	if _dive_field and _dive_field.has_method("refresh_debug"):
+		if _motion:
+			_dive_field.set_debug_fish(_motion.x, DeepDiveConfig.FISH_Y)
+		_dive_field.refresh_debug()
+
+
+func dive_test_show(item: Dictionary) -> void:
+	if not DiveTestMode.engaged() or _dive_field == null:
+		return
+	var spec: Dictionary = item.get("spec", {})
+	if spec.is_empty():
+		return
+	_dive_field.editor_present(spec)
+	if DeepDiveConfig.show_bodies:
+		_dive_field.queue_redraw()
+
+
 func _menu() -> void:
 	get_tree().paused = false
+	if DiveTestMode.engaged():
+		DiveTestMode.disarm()
 	if GameSession.editor_daily_test_enabled():
 		GameSession.editor_daily_test_show_modes = true
 	if GameSession.practice_daily:
@@ -2242,6 +2491,13 @@ func _set_paused(value: bool) -> void:
 	if _events_on():
 		_events.set_paused(value)
 	get_tree().paused = value
+	if value:
+		if GameSession.has_method("flush_pending_save"):
+			GameSession.flush_pending_save()
+	elif _drop_resume_backlog:
+		Engine.max_physics_steps_per_frame = 1
+		_restore_step_cap = true
+		_drop_resume_backlog = false
 	if value and started and _mission_allowed():
 		_set_mission_presentation("board")
 	elif not value and started and _mission_allowed():
@@ -2359,6 +2615,7 @@ func _place_privacy_button(board_open: bool) -> void:
 
 
 func _prewarm_pipes() -> void:
+	DiveObstacle.finish_mask_warm()
 	for i in RR.PIPE_POOL_SIZE:
 		_pipe_pool.append(_make_pooled_pipe())
 
@@ -2372,6 +2629,14 @@ func _prewarm_gameplay_draw() -> void:
 	ids.append("num_gold_0")
 	ids.append("num_gold_1")
 	ids.append("num_gold_2")
+	ids.append("death_overlay")
+	ids.append("btn_main_menu")
+	ids.append("btn_share_small")
+	ids.append("coin_ad_overlay")
+	ids.append("splash_b")
+	ids.append("alpha_slash")
+	for digit in 10:
+		ids.append("num_white_%d" % digit)
 	for i in ids.size():
 		var spr := Sprite2D.new()
 		spr.texture = Sprites.tex(ids[i])
@@ -2412,6 +2677,10 @@ func _lane_center(lane: int) -> float:
 
 func _lane_of(y: float) -> int:
 	return RR.harpoon_lane_of(y)
+
+
+func harpoon_area_kills(fish_y: float, spear_lane: int) -> bool:
+	return RR.harpoon_area_kills_at(fish_y, spear_lane, _safe_lane)
 
 
 func _pipes_ahead() -> bool:
@@ -2533,6 +2802,14 @@ func _finish_harpoon_volley() -> void:
 	_pipes_until_harpoon = RR.HARPOON_EVERY
 
 
+func _playback_flap_tick(run, flaps: PackedInt32Array, index: int) -> int:
+	if index < 0 or index >= flaps.size():
+		return -1
+	if run != null and run.has_method("flap_apply_tick"):
+		return int(run.flap_apply_tick(int(flaps[index])))
+	return int(flaps[index])
+
+
 func _advance_playback() -> void:
 	for ghost in ghosts:
 		if ghost.control != ReefFish.CTRL_PLAYBACK or not ghost.alive:
@@ -2542,9 +2819,9 @@ func _advance_playback() -> void:
 			continue
 		var flaps = run.flap_ticks
 		# Consume missed ticks without replaying them; fire this tick's flap once.
-		while ghost.next_flap_index < flaps.size() and int(flaps[ghost.next_flap_index]) < match_tick:
+		while ghost.next_flap_index < flaps.size() and _playback_flap_tick(run, flaps, ghost.next_flap_index) < match_tick:
 			ghost.next_flap_index += 1
-		if ghost.next_flap_index < flaps.size() and int(flaps[ghost.next_flap_index]) == match_tick:
+		if ghost.next_flap_index < flaps.size() and _playback_flap_tick(run, flaps, ghost.next_flap_index) == match_tick:
 			ghost.flap(false)
 			ghost.next_flap_index += 1
 		if _death_due(run.death_tick, match_tick):
@@ -2559,6 +2836,8 @@ func _advance_playback() -> void:
 
 
 func _save_ghost_run() -> void:
+	if DiveTestMode.engaged():
+		return
 	var run = GhostRunScript.new()
 	var daily := GameSession.match_mode == GameSession.MODE_DAILY
 	var challenge: Dictionary = GameSession.current_challenge() if daily else {}
@@ -2890,7 +3169,11 @@ func _enter_dive_transition() -> void:
 	var dive_n := _events.dive_number if _events else 0
 	if dive_n != _whoosh_dive:
 		_whoosh_dive = dive_n
-		_cue("whoosh")
+		var sfx := get_node_or_null("/root/Sfx")
+		if sfx and sfx.has_method("play_dive_descend"):
+			sfx.play_dive_descend()
+		else:
+			_cue("whoosh")
 	_cue("checkpoint")
 
 
@@ -2912,6 +3195,9 @@ func _enter_dive_outro() -> void:
 	if not _survived_cue:
 		_survived_cue = true
 		_cue("checkpoint")
+		var sfx := get_node_or_null("/root/Sfx")
+		if sfx and sfx.has_method("play_dive_ascend"):
+			sfx.play_dive_ascend()
 
 
 func _enter_swim_resume() -> void:
@@ -2936,6 +3222,8 @@ func _halt_dive() -> void:
 	var sfx := get_node_or_null("/root/Sfx")
 	if sfx:
 		sfx.stop("whoosh")
+		if sfx.has_method("stop_dive"):
+			sfx.stop_dive()
 	if player:
 		player.release_dive()
 	_motion.reset(RR.PLAYER_X)
@@ -2962,6 +3250,22 @@ func _restore_swim_physics() -> void:
 		player.started = true
 
 
+func _freeze_dive_hit() -> bool:
+	if not DiveTestMode.engaged() or not DeepDiveConfig.freeze_on_death:
+		return false
+	if not DeepDiveConfig.editor_tools():
+		return false
+	if player == null or _dive_field == null:
+		return false
+	var rendered: Vector2 = player.get_global_transform_interpolated().origin
+	_dive_field.capture_freeze(player.position, rendered)
+	_dive_field.refresh_debug()
+	_set_paused(true)
+	if _dive_panel:
+		_dive_panel._refresh()
+	return true
+
+
 func _update_dive_actor(delta: float) -> void:
 	if player == null or _events == null:
 		return
@@ -2986,7 +3290,8 @@ func _update_dive_actor(delta: float) -> void:
 				_events.note_obstacles_dodged(cleared.x)
 				_note_mission_dodges(cleared.x, cleared.y)
 				if player.alive and _dive_field.take_hit():
-					player.kill()
+					if not _freeze_dive_hit():
+						player.kill()
 		GameplayEvents.State.DIVE_TRANSITION_OUT:
 			var u := _smoothstep(1.0 - turn)
 			player.position = _dive_leave_from.lerp(_swim_home, u)
@@ -3056,7 +3361,11 @@ func _route_dive_pointer(event: InputEvent) -> bool:
 
 func _dive_tap(screen_x: float) -> void:
 	var before := _motion.lane
-	_motion.nudge(-1.0 if screen_x < RR.VIEW_W * 0.5 else 1.0)
+	var shift := _motion.nudge(-1.0 if screen_x < RR.VIEW_W * 0.5 else 1.0)
+	if absf(shift) >= 1.0:
+		var sfx := get_node_or_null("/root/Sfx")
+		if sfx and sfx.has_method("play_dive_slide"):
+			sfx.play_dive_slide(shift, absf(_motion.destination() - _motion.x))
 	if not _mission_track:
 		return
 	var change := DailyMissions.count_lane_change(before, _motion.lane)

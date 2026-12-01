@@ -11,6 +11,8 @@ var _from := 270.0
 var _to := 270.0
 var _elapsed := 0.0
 var _duration := DeepDiveConfig.LANE_SLIDE
+# Next opening center, or -1 when the dive is steering on the lane marks.
+var guide_x := -1.0
 
 
 func configure(view_w: float) -> void:
@@ -29,24 +31,37 @@ func reset(_origin: float = 0.0) -> void:
 	_elapsed = 0.0
 	_duration = DeepDiveConfig.LANE_SLIDE
 	velocity = 0.0
+	guide_x = -1.0
+	var mid := RR.VIEW_W * 0.5
+	min_x = mid + float(1 - DeepDiveConfig.CENTER_LANE) * DeepDiveConfig.LANE_GAP
+	max_x = mid + float(DeepDiveConfig.LANE_COUNT - DeepDiveConfig.CENTER_LANE) * DeepDiveConfig.LANE_GAP
 
 
 # direction < 0 is one lane left. direction > 0 is one lane right.
 # Taps apply to the destination immediately, so a second tap is not dropped
 # while the fish is still sliding.
-func nudge(direction: float) -> void:
+func destination() -> float:
+	return _to
+
+
+# Returns how far the destination moved. Zero means the fish could not move.
+func nudge(direction: float) -> float:
 	if is_zero_approx(direction):
-		return
+		return 0.0
+	var before := _to
 	var step := -1 if direction < 0.0 else 1
+	# Opening coordinates are lane centers. A tap never stops between them.
+	guide_x = -1.0
 	var next := clampi(lane + step, 1, DeepDiveConfig.LANE_COUNT)
 	if next == lane:
-		return
+		return 0.0
 	lane = next
 	_from = x
 	_to = DeepDiveConfig.lane_center(lane)
 	var lanes := absf(_to - _from) / DeepDiveConfig.LANE_GAP
 	_duration = DeepDiveConfig.LANE_SLIDE * maxf(lanes, 0.001)
 	_elapsed = 0.0
+	return _to - before
 
 
 func tick(delta: float) -> void:

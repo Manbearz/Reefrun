@@ -46,6 +46,11 @@ var last_rank: int = 100
 var last_alive_at_death: int = 99
 var _save_batch := 0
 var _save_coalesced := false
+var _save_dirty := false
+var _swim_hold := false
+var _swim_flush_msec := 0
+var save_writes := 0
+const SWIM_SAVE_MSEC := 2500
 var best_score: int = 0
 var best_rank: int = 100
 var games_played: int = 0
@@ -466,8 +471,48 @@ func owns_hat(index: int) -> bool:
 
 
 func add_coins(amount: int = 1) -> void:
+	if DiveTestMode.engaged():
+		return
 	coins = maxi(0, coins + amount)
+	# A swim keeps the new balance in memory and writes it off the physics step.
+	if _swim_hold or _save_batch > 0:
+		_save_dirty = true
+		if _save_batch > 0:
+			_save_coalesced = true
+		return
 	_save()
+
+
+func set_swim_save_hold(active: bool) -> void:
+	_swim_hold = active
+	if active:
+		_swim_flush_msec = Time.get_ticks_msec()
+		return
+	flush_pending_save()
+
+
+func flush_pending_save() -> void:
+	if not _save_dirty:
+		return
+	if _save_batch > 0:
+		_save_coalesced = true
+		return
+	_save()
+
+
+func _process(_delta: float) -> void:
+	if not _swim_hold or not _save_dirty or _save_batch > 0:
+		return
+	var now := Time.get_ticks_msec()
+	if now - _swim_flush_msec < SWIM_SAVE_MSEC:
+		return
+	_swim_flush_msec = now
+	call_deferred("flush_pending_save")
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		flush_pending_save()
 
 
 func buy_hat(index: int) -> bool:
@@ -701,8 +746,25 @@ func _next_challenge() -> Dictionary:
 	return {}
 
 
+func prepare_dive_test(test_seed: int) -> void:
+	if not DiveTestMode.engaged():
+		return
+	# Memory only. games_played, coins, boards, and the save file stay put.
+	match_mode = MODE_UNLIMITED
+	practice_daily = false
+	var picked := test_seed if test_seed != 0 else 1
+	course_seed = picked
+	active_challenge = {
+		"mode": MODE_UNLIMITED,
+		"challenge_id": "",
+		"course_seed": picked,
+		"server_confirmed": false,
+		"dive_test": true,
+	}
+
+
 func record_run(score: int, rank: int, alive_at_death: int) -> void:
-	if practice_daily:
+	if practice_daily or DiveTestMode.engaged():
 		return
 	last_score = score
 	last_rank = rank
@@ -905,7 +967,10 @@ func _save() -> void:
 	# replaces the three full saves that used to land on the same frame.
 	if _save_batch > 0:
 		_save_coalesced = true
+		_save_dirty = true
 		return
+	_save_dirty = false
+	save_writes += 1
 	var cfg := ConfigFile.new()
 	cfg.set_value("player", "fish", fish_index)
 	cfg.set_value("player", "owned_fish", owned_fish)

@@ -274,6 +274,8 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _try_dive_test_shortcut(event):
+		return
 	if _try_daily_visual_override(event):
 		return
 	if _scores.visible and _score_swipe_input(event):
@@ -2036,6 +2038,27 @@ func _texture_has_color(tex: Texture2D) -> bool:
 
 # A launched game reports Engine.is_editor_hint() false. The editor binary
 # still has the editor feature and never the export template feature.
+func _try_dive_test_shortcut(event: InputEvent) -> bool:
+	if not DiveTestMode.allowed() or not event is InputEventKey:
+		return false
+	var key := event as InputEventKey
+	if not key.pressed or key.echo or not key.ctrl_pressed or not key.shift_pressed:
+		return false
+	var code := key.keycode if key.keycode != KEY_NONE else key.physical_keycode
+	if code != KEY_8:
+		return false
+	_open_dive_test()
+	_mark_input_handled()
+	return true
+
+
+func _open_dive_test() -> void:
+	if not DiveTestMode.arm(1, 1):
+		return
+	get_tree().paused = false
+	get_tree().change_scene_to_file.call_deferred("res://scenes/game/game.tscn")
+
+
 func _editor_daily_debug_allowed() -> bool:
 	return OS.has_feature("editor") and not OS.has_feature("template")
 
@@ -2125,6 +2148,12 @@ func _build_editor_daily_test_controls() -> void:
 	new_day.custom_minimum_size = Vector2(120, 40)
 	new_day.pressed.connect(_on_editor_new_day)
 	day_row.add_child(new_day)
+	var dive_test := Button.new()
+	dive_test.text = "DIVE TEST"
+	dive_test.focus_mode = Control.FOCUS_NONE
+	dive_test.custom_minimum_size = Vector2(120, 40)
+	dive_test.pressed.connect(_open_dive_test)
+	day_row.add_child(dive_test)
 	panel.z_index = 500
 	add_child(panel)
 	_editor_test_row = panel

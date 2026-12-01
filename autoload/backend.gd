@@ -36,6 +36,8 @@ var _share_rewards = null
 var _missions = null
 var _mission_busy := false
 var _mission_flush_again := false
+var _mission_deferred := false
+var _force_mission_block := false
 var _mission_legacy_record := false
 var _mission_auto_claim := false
 var _mission_claim_blocked := ""
@@ -678,6 +680,10 @@ func _sign_in_anonymous() -> void:
 		_adopt_supabase_user(auth.user_id)
 	elif not result.ok:
 		push_warning("[auth] sign-in failed: %s" % _safe_auth_error(result))
+		# A sealed test never gets a board. Leave it unavailable so the lobby
+		# countdown is not held for a load that cannot finish.
+		if str(result.get("error", "")) == "sealed" and GameSession.mission_board.is_empty():
+			mission_note = "error"
 
 
 func _fetch_auth_user() -> void:
@@ -947,6 +953,9 @@ func _notification(what: int) -> void:
 	_resume_sync_ticks = now
 	if not is_configured() or not has_session():
 		return
+	if not _pre_match_network_allowed():
+		_mission_deferred = true
+		return
 	refresh_daily_missions()
 	_daily_roll_checked = ""
 	# One status read after resume. The menu applies it. This is not a poll.
@@ -960,8 +969,14 @@ func _process(_delta: float) -> void:
 	if _mission_sync_ticks <= 0:
 		_mission_sync_ticks = now
 		return
-	if now - _mission_sync_ticks < MISSION_SYNC_MSEC:
+	var due := now - _mission_sync_ticks >= MISSION_SYNC_MSEC
+	if not _pre_match_network_allowed():
+		if due:
+			_mission_deferred = true
 		return
+	if not _mission_deferred and not due:
+		return
+	_mission_deferred = false
 	_mission_sync_ticks = now
 	refresh_daily_missions()
 	_daily_roll_checked = ""
@@ -976,11 +991,21 @@ func _flush_uploads() -> void:
 		await _upload_ghost_run(run)
 
 
+func set_mission_sync_blocked(blocked: bool) -> void:
+	_force_mission_block = blocked
+
+
+func gameplay_blocks_mission_sync(scene_path: String) -> bool:
+	return scene_path.ends_with("scenes/game/game.tscn")
+
+
 func _pre_match_network_allowed() -> bool:
+	if _force_mission_block:
+		return false
 	var tree := get_tree()
 	if tree == null or tree.current_scene == null:
 		return true
-	return not str(tree.current_scene.scene_file_path).ends_with("scenes/game/game.tscn")
+	return not gameplay_blocks_mission_sync(str(tree.current_scene.scene_file_path))
 
 
 func _upload_ghost_run(run) -> void:
@@ -993,7 +1018,7 @@ func _upload_ghost_run(run) -> void:
 		"display_name": run.label(),
 		"fish_id": run.fish_id,
 		"hat_id": run.hat_id,
-		"flap_ticks": _ticks_array(run.flap_ticks),
+		"flap_ticks": _ticks_array(run.legacy_flap_ticks() if run.has_method("legacy_flap_ticks") else run.flap_ticks),
 		"death_tick": run.death_tick,
 		"score": run.score,
 		"physics_version": run.physics_version,
@@ -1452,6 +1477,9 @@ func _mission_run_has_dive_facts(run: Dictionary) -> bool:
 
 
 func flush_daily_missions() -> void:
+	if not _pre_match_network_allowed():
+		_mission_deferred = true
+		return
 	if _mission_busy:
 		_mission_flush_again = true
 		return
@@ -1462,7 +1490,8 @@ func flush_daily_missions() -> void:
 		return
 	if not has_session():
 		if GameSession.mission_board.is_empty():
-			mission_note = "loading"
+			# Sealed tests will not sign in. A live build still waits for auth.
+			mission_note = "error" if OS.get_environment("REEFRUN_SEAL_NETWORK") == "1" else "loading"
 			daily_missions_changed.emit()
 		return
 	_mission_claim_blocked = ""

@@ -24,6 +24,7 @@ var _score := -1
 var _coins := -1
 var _feed_tween: Tween
 var _glyph_probe: SpriteTextScript
+var _results_glyphs_warm := false
 var _suppress_lobby_chrome := false
 var _chrome_fade: Tween
 var dive_text: SpriteTextScript
@@ -100,10 +101,23 @@ func _prewarm_glyphs() -> void:
 	_glyph_probe.modulate.a = 0.04
 	_glyph_probe.configure("0123456789", 8, Vector2(72, 10), HORIZONTAL_ALIGNMENT_LEFT, true)
 	add_child(_glyph_probe)
+	prewarm_results_glyphs()
 	score_text.set_value("1")
 	score_text.set_value("0")
 	show_feed(" ")
 	feed_row.modulate.a = 0.0
+
+
+func prewarm_results_glyphs() -> void:
+	if _results_glyphs_warm:
+		return
+	_results_glyphs_warm = true
+	var white := SpriteTextScript.new()
+	white.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	white.position = Vector2(2, 14)
+	white.modulate.a = 0.04
+	white.configure("0123456789/", 8, Vector2(88, 10), HORIZONTAL_ALIGNMENT_LEFT, false)
+	add_child(white)
 
 
 func hide_prewarm() -> void:

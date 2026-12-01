@@ -218,6 +218,24 @@ func depth_blend() -> float:
 	return 0.0
 
 
+# Editor dive test only. Puts the run on the dive pipe and queues that dive.
+func editor_arm_dive(level: int) -> bool:
+	if not DiveTestMode.engaged():
+		return false
+	var clamped := clampi(level, 1, 17)
+	var pipe := DeepDiveConfig.dive_pipe(clamped - 1)
+	pipes_passed = pipe
+	next_harpoon_pipe = DeepDiveConfig.HARPOON_FIRST_PIPE
+	while next_harpoon_pipe <= pipe:
+		next_harpoon_pipe += DeepDiveConfig.HARPOON_PIPE_STRIDE
+	next_dive_pipe = pipe + DeepDiveConfig.DIVE_PIPE_STRIDE
+	dive_number = clamped - 1
+	_queue = PackedStringArray()
+	_consumed = {}
+	_enqueue("dive", pipe)
+	return true
+
+
 func debug_queue_dive() -> void:
 	if state == State.GAME_OVER or blocks_swim():
 		return

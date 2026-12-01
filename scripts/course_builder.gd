@@ -236,13 +236,16 @@ static func dive_spawn_ids(course_seed: int, dive_number: int, step: float, seco
 	var specs: Array[Dictionary] = DiveCourse.generate(dive_number, dive_seed(course_seed, dive_number))
 	var ids := PackedStringArray()
 	var scroll := 0.0
-	var t := 0.0
 	var cursor := 0
 	var speed := DeepDiveConfig.DEEP_DIVE_SPEED
 	var limit := RR.screen_bottom() + 180.0
-	while t < seconds and cursor < specs.size():
+	# A fixed step count. Adding `step` until `t < seconds` takes one extra
+	# 60fps frame, because 480 * (1/60) lands just under 8.
+	var steps := int(round(seconds / step))
+	for _i in steps:
+		if cursor >= specs.size():
+			break
 		scroll += speed * step
-		t += step
 		while cursor < specs.size():
 			var spec: Dictionary = specs[cursor]
 			var screen_y := DeepDiveConfig.FISH_Y + float(spec["travel"]) - scroll

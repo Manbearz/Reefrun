@@ -27,6 +27,7 @@ func _run() -> void:
 	ok = _check("daily_shares_rules", _test_daily()) and ok
 	ok = _check("harpoon_lanes", await _test_harpoon_pattern()) and ok
 	ok = _check("whoosh", _test_whoosh()) and ok
+	ok = _check("dive_swoosh", _test_dive_swoosh()) and ok
 	ok = _check("fixed_speed", _test_fixed_speed()) and ok
 	ok = _check("restart", _test_restart()) and ok
 	ok = _check("repeated_dives", _test_repeated()) and ok
@@ -206,36 +207,42 @@ func _test_gaps() -> bool:
 				return false
 			var last := ""
 			var streak := 0
-			var prev_lane := DeepDiveConfig.CENTER_LANE
-			var prev_span := 1
+			var seen_kinds := ""
+			var prev_center := DeepDiveConfig.lane_center(DeepDiveConfig.CENTER_LANE)
 			var prev_travel := 0.0
 			var scroll: float = profile["scroll"]
 			for spec in specs:
 				if not DiveCourse.passage_ok(spec, float(profile["min_gap"])):
+					push_error("[deep-dive] gap rejected %s" % spec)
 					return false
 				if float(spec["travel"]) < DeepDiveConfig.MIN_REACTION_TRAVEL:
+					push_error("[deep-dive] travel %.1f" % float(spec["travel"]))
 					return false
-				var lane := int(spec["lane"])
 				var span := int(spec["span"])
-				if lane < 1 or lane + span - 1 > DeepDiveConfig.LANE_COUNT:
-					return false
 				var gap_x := float(spec["gap_x"])
 				var gap_w := float(spec["gap_w"])
-				for offset in span:
-					var center := DeepDiveConfig.lane_center(lane + offset)
-					if center - 28.0 < gap_x or center + 28.0 > gap_x + gap_w:
-						return false
+				var center := gap_x + gap_w * 0.5
+				if span != 1:
+					push_error("[deep-dive] span %d" % span)
+					return false
+				var window := DeepDiveConfig.lane_window(int(spec["lane"]))
+				if absf(gap_w - window.y) > 0.6 or absf(gap_x - window.x) > 0.6:
+					push_error("[deep-dive] width %.2f is not one lane" % gap_w)
+					return false
+				if not DeepDiveConfig.passage_fits_center(center, gap_x, gap_w):
+					push_error("[deep-dive] center %.1f does not fit gap %.1f..%.1f" % [center, gap_x, gap_x + gap_w])
+					return false
 				var travel := float(spec["travel"])
 				var dt := (travel - prev_travel) / maxf(scroll, 1.0)
 				if not is_equal_approx(travel, prev_travel):
-					var budget := DeepDiveConfig.lanes_reachable(dt)
-					var dist := DiveCourse._lane_distance(prev_lane, prev_span, lane, span)
-					if dist > budget:
+					var need := absf(center - prev_center) / DeepDiveConfig.dive_slide_speed() + 0.30
+					if dt + 0.05 < need:
+						push_error("[deep-dive] move %.1f needs %.2fs had %.2fs" % [absf(center - prev_center), need, dt])
 						return false
-				elif lane != prev_lane or span != prev_span:
+				elif absf(center - prev_center) > 1.0:
+					push_error("[deep-dive] same travel different opening")
 					return false
-				prev_lane = lane
-				prev_span = span
+				prev_center = center
 				prev_travel = travel
 				var kind := str(spec["kind"])
 				if kind == last:
@@ -243,7 +250,9 @@ func _test_gaps() -> bool:
 				else:
 					last = kind
 					streak = 1
+				seen_kinds += kind + " "
 				if streak > 2:
+					push_error("[deep-dive] streak %d %s dive %d seed %d :: %s" % [streak, kind, dive, seed, seen_kinds])
 					return false
 	var a := DiveCourse.generate(3, 1234)
 	var b := DiveCourse.generate(3, 1234)
@@ -280,6 +289,8 @@ func _test_later() -> bool:
 		and is_equal_approx(float(DeepDiveConfig.profile(10)["scroll"]), DeepDiveConfig.DEEP_DIVE_SPEED)
 		and is_equal_approx(float(DeepDiveConfig.profile(8)["spacing"]), DeepDiveConfig.DEEP_DIVE_SPACING)
 		and float(DeepDiveConfig.profile(8)["min_gap"]) >= DeepDiveConfig.MIN_GAP
+		and is_equal_approx(float(DeepDiveConfig.profile(1)["min_gap"]), DeepDiveConfig.LANE_GAP)
+		and DeepDiveConfig.opening_width(1) > DeepDiveConfig.opening_width(16)
 		and DeepDiveConfig.FISH_Y + float(DeepDiveConfig.profile(1)["first_travel"]) >= RR.screen_bottom() + 160.0
 	)
 
@@ -369,6 +380,108 @@ func _test_whoosh() -> bool:
 			still += 1
 	var game := FileAccess.get_file_as_string("res://scenes/game/game.gd")
 	return playing == 1 and still == 0 and game.find("_whoosh_dive") >= 0 and game.find("stop(\"whoosh\")") >= 0
+
+
+func _test_dive_swoosh() -> bool:
+	var sfx := root.get_node_or_null("Sfx")
+	if sfx == null:
+		return false
+	var streams: Dictionary = sfx.get("_streams")
+	var short_clip := streams.get("dive_slide_short") as AudioStream
+	var mid_clip := streams.get("dive_slide_mid") as AudioStream
+	var long_clip := streams.get("dive_slide_long") as AudioStream
+	var down_clip := streams.get("dive_descend") as AudioStream
+	var up_clip := streams.get("dive_ascend") as AudioStream
+	if short_clip == null or mid_clip == null or long_clip == null or down_clip == null or up_clip == null:
+		push_error("[deep-dive] a dive swoosh is missing")
+		return false
+	if short_clip.get_length() < 0.10 or short_clip.get_length() > 0.16:
+		push_error("[deep-dive] short swoosh length %.3f" % short_clip.get_length())
+		return false
+	if mid_clip.get_length() < 0.15 or mid_clip.get_length() > 0.20:
+		push_error("[deep-dive] mid swoosh length %.3f" % mid_clip.get_length())
+		return false
+	if long_clip.get_length() < 0.20 or long_clip.get_length() > 0.25:
+		push_error("[deep-dive] long swoosh length %.3f" % long_clip.get_length())
+		return false
+	if down_clip.get_length() < 0.28 or down_clip.get_length() > 0.50 or up_clip.get_length() < 0.28 or up_clip.get_length() > 0.50:
+		push_error("[deep-dive] transition length")
+		return false
+	if int(sfx.get("_players").size()) != 8 or int(sfx.get("_dive_players").size()) != 3:
+		push_error("[deep-dive] audio pool changed")
+		return false
+	sfx.stop_dive()
+	sfx.set("dive_slide_plays", 0)
+	sfx.set("_slide_lock_until", 0.0)
+	sfx.play_dive_slide(1.0, 0.0)
+	if int(sfx.get("dive_slide_plays")) != 0:
+		push_error("[deep-dive] a blocked slide made a sound")
+		return false
+	sfx.play_dive_slide(-1.0, 40.0)
+	var voice: AudioStreamPlayer2D = sfx.get("_dive_players")[0]
+	if not voice.playing or voice.stream != short_clip or voice.position.x >= 0.0:
+		push_error("[deep-dive] short left slide did not play")
+		return false
+	if voice.volume_db > -16.0 or voice.pitch_scale < 0.92 or voice.pitch_scale > 1.08:
+		push_error("[deep-dive] slide mix %.1f pitch %.3f" % [voice.volume_db, voice.pitch_scale])
+		return false
+	if voice.process_mode != Node.PROCESS_MODE_PAUSABLE:
+		push_error("[deep-dive] slide voice ignores pause")
+		return false
+	var once := int(sfx.get("dive_slide_plays"))
+	for _i in 8:
+		sfx.play_dive_slide(-1.0, 40.0)
+	if int(sfx.get("dive_slide_plays")) != once or _dive_voices_playing(sfx) != 1:
+		push_error("[deep-dive] rapid taps stacked swooshes")
+		return false
+	sfx.play_dive_slide(1.0, 200.0)
+	if voice.stream != long_clip or voice.position.x <= 0.0 or int(sfx.get("dive_slide_plays")) != once + 1:
+		push_error("[deep-dive] a longer slide did not replace the swoosh")
+		return false
+	var players_after := int(sfx.get("_players").size())
+	var voices_after := int(sfx.get("_dive_players").size())
+	var motion := DiveMotion.new()
+	motion.configure(RR.VIEW_W)
+	var first := motion.nudge(1.0)
+	for _i in 4:
+		motion.nudge(1.0)
+		motion.tick(1.0)
+	var blocked := motion.nudge(1.0)
+	if absf(first) < 50.0 or absf(blocked) > 0.01:
+		push_error("[deep-dive] slide gate first=%.1f blocked=%.1f" % [first, blocked])
+		return false
+	var bus := AudioServer.get_bus_index("Master")
+	var was_muted := AudioServer.is_bus_mute(bus)
+	AudioServer.set_bus_mute(bus, true)
+	var before_mute := int(sfx.get("dive_slide_plays"))
+	sfx.set("_slide_lock_until", 0.0)
+	sfx.play_dive_slide(1.0, 100.0)
+	sfx.play_dive_descend()
+	var muted_ok := int(sfx.get("dive_slide_plays")) == before_mute
+	AudioServer.set_bus_mute(bus, was_muted)
+	var heard := voice.playing
+	sfx.set_suspended(true)
+	var held := heard and not voice.playing
+	sfx.set_suspended(false)
+	var released := not voice.playing
+	sfx.stop_dive()
+	var game := FileAccess.get_file_as_string("res://scenes/game/game.gd")
+	var tap := game.find("func _dive_tap")
+	var ordered := tap >= 0 and game.find("play_dive_slide", tap) > game.find("_motion.nudge", tap)
+	var swim := FileAccess.get_file_as_string("res://scenes/game/fish.gd")
+	var kept := swim.find("sfx.play(\"swim\")") >= 0 and game.find("Sfx.play(\"grappling\")") >= 0 and game.find("play_dive_descend") >= 0 and game.find("play_dive_ascend") >= 0
+	if not (muted_ok and held and released and ordered and kept and players_after == 8 and voices_after == 3):
+		push_error("[deep-dive] swoosh mute=%s pause=%s/%s order=%s kept=%s" % [muted_ok, held, released, ordered, kept])
+		return false
+	return true
+
+
+func _dive_voices_playing(sfx: Node) -> int:
+	var playing := 0
+	for voice in sfx.get("_dive_players"):
+		if (voice as AudioStreamPlayer2D).playing:
+			playing += 1
+	return playing
 
 
 func _test_harpoon_pattern() -> bool:
@@ -664,27 +777,24 @@ func _drain(ev: GameplayEvents) -> bool:
 
 
 func _test_pairs() -> bool:
-	var found := false
+	var mixed := false
 	for seed in 16:
-		var specs := DiveCourse.generate(4, seed + 1)
 		var seen := {}
-		for spec in specs:
+		for spec in DiveCourse.generate(4, seed + 1):
 			var travel := str(snappedf(float(spec["travel"]), 0.01))
 			if seen.has(travel):
-				var prev_kind := str(seen[travel])
-				var prev_side := int(seen[travel + ":side"])
-				if prev_kind != str(spec["kind"]) and prev_side != int(spec["side"]):
-					found = true
-			else:
-				seen[travel] = spec["kind"]
-				seen[travel + ":side"] = int(spec["side"])
+				return false
+			seen[travel] = true
+			var template := str(spec.get("template", ""))
+			if template in ["rock_net", "plank_mine", "mine_rock", "mine_net"]:
+				mixed = true
 	var beginner := {}
 	for spec in DiveCourse.generate(1, 9):
 		var travel := str(snappedf(float(spec["travel"]), 0.01))
 		if beginner.has(travel):
 			return false
 		beginner[travel] = true
-	return found
+	return mixed
 
 
 func _test_touch() -> bool:
@@ -927,8 +1037,12 @@ func _course_bodies(obs: DiveObstacle) -> bool:
 				else:
 					seen[kind] = int(seen[kind]) + 1
 				_align_band(obs)
+				var gap_center := float(spec["gap_x"]) + float(spec["gap_w"]) * 0.5
+				if obs.clips_body(gap_center, fish_y):
+					push_error("[deep-dive] seed %d dive %d %s opening is not swimmable" % [seed, dive, kind])
+					return false
 				for lane in range(1, DeepDiveConfig.LANE_COUNT + 1):
-					var opening := lane >= safe and lane <= safe + span - 1
+					var opening := safe > 0 and lane >= safe and lane <= safe + span - 1
 					var blocked := obs.occupied.has(lane)
 					if opening and blocked:
 						push_error("[deep-dive] seed %d dive %d %s occupies opening lane %d (%s)" % [seed, dive, kind, lane, _lane_key(obs.occupied)])
@@ -950,65 +1064,43 @@ func _course_bodies(obs: DiveObstacle) -> bool:
 	return true
 
 
-func _swipe_rules(rock_lane3: DiveObstacle, rock_lane2: DiveObstacle) -> bool:
+func _swipe_rules(rock_left: DiveObstacle, rock_right: DiveObstacle) -> bool:
 	var fish_y := DeepDiveConfig.FISH_Y
-	_align_band(rock_lane3)
-	_align_band(rock_lane2)
-	rock_lane3.set_lethal(true)
-	rock_lane2.set_lethal(true)
+	_align_band(rock_left)
+	_align_band(rock_right)
+	rock_left.set_lethal(true)
+	rock_right.set_lethal(true)
 	var motion := DiveMotion.new()
 	motion.configure(RR.VIEW_W)
+	_park(motion, 1)
 	motion.nudge(1.0)
-	if motion.lane != 4 or DeepDiveConfig.lane_at(motion.x) != 3:
+	if motion.lane != 2 or DeepDiveConfig.lane_at(motion.x) != 1:
 		push_error("[deep-dive] swipe destination moved before the body")
 		return false
-	if not rock_lane3.hits_player(DeepDiveConfig.lane_at(motion.x), fish_y):
+	if not rock_left.hits_player(DeepDiveConfig.lane_at(motion.x), fish_y):
 		push_error("[deep-dive] swipe made the fish invulnerable in the lane it still occupies")
 		return false
-	if rock_lane3.hits_player(motion.lane, fish_y):
+	if rock_left.hits_player(motion.lane, fish_y):
 		push_error("[deep-dive] destination lane was treated as occupied")
 		return false
 	motion.tick(DeepDiveConfig.LANE_SLIDE * 0.25)
-	if DeepDiveConfig.lane_at(motion.x) != 3 or not rock_lane3.hits_player(3, fish_y):
+	if DeepDiveConfig.lane_at(motion.x) != 1 or not rock_left.hits_player(1, fish_y):
 		push_error("[deep-dive] early slide left the blocked lane")
 		return false
 	motion.tick(DeepDiveConfig.LANE_SLIDE * 0.5)
-	if DeepDiveConfig.lane_at(motion.x) != 4 or rock_lane3.hits_player(4, fish_y):
+	if DeepDiveConfig.lane_at(motion.x) != 2 or rock_left.hits_player(2, fish_y):
 		push_error("[deep-dive] late slide was still in the blocked lane")
 		return false
-	motion.reset(RR.VIEW_W * 0.5)
+	if rock_left.hits_player(2, fish_y) or rock_right.hits_player(4, fish_y):
+		push_error("[deep-dive] an opening lane was blocked")
+		return false
+	if not rock_left.hits_player(5, fish_y) or not rock_right.hits_player(1, fish_y):
+		push_error("[deep-dive] a formation left the far side open")
+		return false
+	_park(motion, 5)
 	motion.nudge(-1.0)
-	motion.nudge(-1.0)
-	if motion.lane != 1 or DeepDiveConfig.lane_at(motion.x) != 3:
-		push_error("[deep-dive] double swipe skipped the drawn lane")
-		return false
-	if not rock_lane3.hits_player(DeepDiveConfig.lane_at(motion.x), fish_y):
-		push_error("[deep-dive] double swipe granted invulnerability")
-		return false
-	if rock_lane2.hits_player(DeepDiveConfig.lane_at(motion.x), fish_y):
-		push_error("[deep-dive] lane 2 rock hit a fish still in lane 3")
-		return false
-	var saw_lane2 := false
-	var steps := 0
-	while steps < 40 and DeepDiveConfig.lane_at(motion.x) != 1:
-		motion.tick(0.016)
-		steps += 1
-		var visual := DeepDiveConfig.lane_at(motion.x)
-		var in_two := rock_lane2.hits_player(visual, fish_y)
-		var in_three := rock_lane3.hits_player(visual, fish_y)
-		if visual == 2:
-			saw_lane2 = true
-			if not in_two or in_three:
-				push_error("[deep-dive] crossing lane 2 hit=%s lane3=%s" % [in_two, in_three])
-				return false
-		elif in_two or (visual == 1 and in_three):
-			push_error("[deep-dive] hit outside the drawn lane %d" % visual)
-			return false
-	if not saw_lane2 or DeepDiveConfig.lane_at(motion.x) != 1:
-		push_error("[deep-dive] rapid swipe never crossed lane 2")
-		return false
-	if rock_lane2.hits_player(1, fish_y) or rock_lane3.hits_player(1, fish_y):
-		push_error("[deep-dive] lane 1 died to a rock in another lane")
+	if motion.lane != 4 or not rock_right.hits_player(5, fish_y) or rock_right.hits_player(4, fish_y):
+		push_error("[deep-dive] right rock did not stay on lane 5")
 		return false
 	return true
 
@@ -1033,33 +1125,38 @@ func _field_rules() -> bool:
 		return false
 	field.tick(0.0, fish_y, DeepDiveConfig.lane_center(3))
 	if field.take_hit():
-		push_error("[deep-dive] a freshly spawned obstacle hit from off screen")
-		field.free()
-		return false
+		var reached := false
+		for spawned in field._live:
+			if _band_reaches(spawned, fish_y) and spawned.occupied.has(DeepDiveConfig.lane_at(DeepDiveConfig.lane_center(3))):
+				reached = true
+		if not reached:
+			push_error("[deep-dive] a freshly spawned obstacle hit from off screen")
+			field.free()
+			return false
 	var first: DiveObstacle = field._live[0]
 	var second: DiveObstacle = field._live[1]
 	first.present(_opening("pillar", 3, 1, 0, 0))
-	second.present(_opening("pillar", 4, 1, 1, 0))
+	second.present(_opening("pillar", 3, 1, 1, 0))
 	_align_band(first)
 	_align_band(second)
-	if _lane_key(first.occupied) != "2" or _lane_key(second.occupied) != "5":
+	if _lane_key(first.occupied) != "1,2,4,5" or _lane_key(second.occupied) != "1,2,4,5":
 		push_error("[deep-dive] paired rocks [%s] [%s]" % [_lane_key(first.occupied), _lane_key(second.occupied)])
 		field.free()
 		return false
 	field.tick(0.0, fish_y, DeepDiveConfig.lane_center(3))
 	var safe_gap := not field.take_hit()
-	field.tick(0.0, fish_y, DeepDiveConfig.lane_center(1))
-	var safe_side := not field.take_hit()
 	field.tick(0.0, fish_y, DeepDiveConfig.lane_center(2))
+	var blocked_side := field.take_hit()
+	field.tick(0.0, fish_y, DeepDiveConfig.lane_center(1))
 	var hit_two := field.take_hit()
 	field.tick(0.0, fish_y, DeepDiveConfig.lane_center(5))
 	var hit_five := field.take_hit()
 	field.tick(0.0, fish_y, 119.0)
-	var boundary_out := not field.take_hit()
+	var boundary_out := field.take_hit()
 	field.tick(0.0, fish_y, 121.0)
 	var boundary_in := field.take_hit()
 	field.stop_and_clear()
-	var disarmed := not first.hits_player(2, fish_y) and not second.hits_player(5, fish_y)
+	var disarmed := not first.hits_player(1, fish_y) and not second.hits_player(5, fish_y)
 	field.tick(0.0, fish_y, DeepDiveConfig.lane_center(2))
 	var outro := not field.take_hit()
 	field.halt()
@@ -1068,8 +1165,8 @@ func _field_rules() -> bool:
 	field._draw()
 	var debug_off := not DeepDiveConfig.collision_debug() and not DeepDiveConfig.DEBUG_LANES
 	field.free()
-	if not (safe_gap and safe_side and hit_two and hit_five and boundary_in and boundary_out and disarmed and outro and left and debug_off):
-		push_error("[deep-dive] field gap=%s side=%s l2=%s l5=%s edge=%s/%s disarm=%s outro=%s exit=%s debug=%s" % [safe_gap, safe_side, hit_two, hit_five, boundary_in, boundary_out, disarmed, outro, left, debug_off])
+	if not (safe_gap and blocked_side and hit_two and hit_five and boundary_in and boundary_out and disarmed and outro and left and debug_off):
+		push_error("[deep-dive] field gap=%s side=%s l2=%s l5=%s edge=%s/%s disarm=%s outro=%s exit=%s debug=%s" % [safe_gap, blocked_side, hit_two, hit_five, boundary_in, boundary_out, disarmed, outro, left, debug_off])
 		return false
 	return true
 
@@ -1086,25 +1183,40 @@ func _test_lanes() -> bool:
 	root.add_child(obs)
 	var ok := true
 	ok = _body_ok(obs, _opening("net", 3, 1, 2, 0), "1,2,4,5", "net") and ok
-	ok = _body_ok(obs, _opening("net", 2, 2, 2, 0), "1,4,5", "wide net") and ok
+	ok = _body_ok(obs, _opening("net", 2, 1, 2, 0), "1,3,4,5", "lane 2 net") and ok
 	ok = _body_ok(obs, _opening("net", 4, 1, 2, 0), "1,2,3,5", "three-lane net") and ok
-	ok = _body_ok(obs, _opening("pillar", 3, 1, 0, 0), "2", "rock") and ok
-	ok = _body_ok(obs, _opening("pillar", 4, 1, 0, 0), "3", "rock lane 3") and ok
-	ok = _body_ok(obs, _opening("pillar", 3, 2, 2, 0), "2,5", "arch") and ok
-	if ok and (obs._sprites[0].texture == null or obs._sprites[0].texture.get_width() != 284):
-		push_error("[deep-dive] arch layout did not use the arch art")
+	ok = _body_ok(obs, _opening("pillar", 3, 1, 0, 0), "1,2,4,5", "rock") and ok
+	ok = _body_ok(obs, _opening("pillar", 4, 1, 0, 0), "1,2,3,5", "rock lane 4") and ok
+	ok = _body_ok(obs, _opening("pillar", 5, 1, 2, 0), "1,2,3,4", "rock lane 5") and ok
+	if ok and not _rocks_only(obs):
+		push_error("[deep-dive] wide pillar used something other than approved rocks")
 		ok = false
-	ok = _body_ok(obs, _opening("mine", 3, 1, 0, 0), "1", "mine") and ok
-	ok = _body_ok(obs, _opening("jelly", 3, 1, 0, 0), "1", "jelly") and ok
-	ok = _body_ok(obs, _opening("wreck", 3, 1, 0, 0), "1,2", "planks") and ok
-	ok = _body_ok(obs, _opening("wreck", 3, 1, 1, 1), "4,5", "spears") and ok
+	ok = _body_ok(obs, _opening("mine", 3, 1, 0, 0), "1,2,4,5", "mine") and ok
+	ok = _body_ok(obs, _opening("jelly", 3, 1, 0, 0), "1,2,4,5", "jelly slot") and ok
+	if ok and not _mine_only(obs):
+		push_error("[deep-dive] jelly slot was not drawn as an approved mine")
+		ok = false
+	ok = _body_ok(obs, _opening("wreck", 3, 1, 0, 0), "1,2,4,5", "planks") and ok
+	ok = _body_ok(obs, _opening("wreck", 3, 1, 1, 1), "1,2,4,5", "planks right") and ok
+	if ok and not _planks_pose(obs, false):
+		push_error("[deep-dive] right wreck is not the approved plank pose")
+		ok = false
+	if ok:
+		obs.present(_opening("wreck", 3, 1, 0, 1))
+		if not _planks_pose(obs, true):
+			push_error("[deep-dive] left wreck is not the approved plank pose")
+			ok = false
+		obs.present(_opening("wreck", 3, 1, 1, 0))
+		if not _planks_pose(obs, false):
+			push_error("[deep-dive] even wreck variant left the plank pose")
+			ok = false
 	if ok:
 		obs.present(_opening("mine", 3, 1, 0, 0))
 		_align_band(obs)
 		var edge_hit := obs.hits_player(DeepDiveConfig.lane_at(119.0), DeepDiveConfig.FISH_Y)
-		var edge_safe := not obs.hits_player(DeepDiveConfig.lane_at(121.0), DeepDiveConfig.FISH_Y)
-		if not edge_hit or not edge_safe:
-			push_error("[deep-dive] mine boundary hit=%s safe=%s lane119=%d" % [edge_hit, edge_safe, DeepDiveConfig.lane_at(119.0)])
+		var opening_clear := not obs.hits_player(3, DeepDiveConfig.FISH_Y)
+		if not edge_hit or not opening_clear:
+			push_error("[deep-dive] mine boundary hit=%s opening=%s lane119=%d" % [edge_hit, opening_clear, DeepDiveConfig.lane_at(119.0)])
 			ok = false
 		var held := _lane_key(obs.occupied)
 		for _i in 30:
@@ -1118,9 +1230,9 @@ func _test_lanes() -> bool:
 	var rock2: DiveObstacle = load("res://scenes/deep_dive/dive_obstacle.tscn").instantiate()
 	root.add_child(rock3)
 	root.add_child(rock2)
-	rock3.present(_opening("pillar", 4, 1, 0, 0))
-	rock2.present(_opening("pillar", 3, 1, 0, 0))
-	if ok and (_lane_key(rock3.occupied) != "3" or _lane_key(rock2.occupied) != "2"):
+	rock3.present(_opening("pillar", 2, 1, 0, 0))
+	rock2.present(_opening("pillar", 4, 1, 1, 0))
+	if ok and (_lane_key(rock3.occupied) != "1,3,4,5" or _lane_key(rock2.occupied) != "1,2,3,5"):
 		push_error("[deep-dive] swipe rocks [%s] [%s]" % [_lane_key(rock3.occupied), _lane_key(rock2.occupied)])
 		ok = false
 	if ok:
@@ -1144,14 +1256,63 @@ func _note_death() -> void:
 	_death_count += 1
 
 
-func _kind_label(kind: String, obs: DiveObstacle) -> String:
-	if kind == "pillar" and obs._sprites[0].texture != null and obs._sprites[0].texture.get_width() == 284:
-		return "arch"
+func _kind_label(kind: String, _obs: DiveObstacle) -> String:
 	if kind == "jelly":
-		return "jelly"
+		return "mine"
 	if kind == "pillar":
 		return "rock"
 	return kind
+
+
+func _tex_name(spr: Sprite2D) -> String:
+	if spr == null or spr.texture == null:
+		return ""
+	return spr.texture.resource_path.get_file()
+
+
+func _rocks_only(obs: DiveObstacle) -> bool:
+	var saw := false
+	for spr in obs._sprites:
+		if not spr.visible:
+			continue
+		saw = true
+		var file := _tex_name(spr)
+		var left := not spr.flip_h
+		if left and file not in ["rock_c.png", "rock_d.png", "rock_e.png", "rock_f.png"]:
+			return false
+		if not left and file not in ["rock_b.png", "rock_c.png", "rock_d.png", "rock_e.png", "rock_f.png"]:
+			return false
+		if absf(spr.rotation) > 0.001 or not is_equal_approx(spr.scale.x, spr.scale.y):
+			return false
+	return saw
+
+
+func _mine_only(obs: DiveObstacle) -> bool:
+	var saw := false
+	for spr in obs._sprites:
+		if not spr.visible:
+			continue
+		saw = true
+		if _tex_name(spr) not in ["mine_a.png", "mine_b.png", "mine_c.png"]:
+			return false
+		if spr.flip_h or absf(spr.rotation) > 0.001 or not is_equal_approx(spr.scale.x, spr.scale.y):
+			return false
+	return saw
+
+
+func _planks_pose(obs: DiveObstacle, _left: bool) -> bool:
+	var saw := false
+	var safe_x := DeepDiveConfig.lane_center(obs.safe_lane())
+	for spr in obs._sprites:
+		if not spr.visible or _tex_name(spr) != "planks.png":
+			continue
+		saw = true
+		if spr.flip_h or not is_equal_approx(spr.scale.x, spr.scale.y):
+			return false
+		var want := 0.22 if spr.position.x < safe_x else -0.22
+		if absf(spr.rotation - want) > 0.001:
+			return false
+	return saw
 
 
 func _expect_lanes(obs: DiveObstacle, label: String) -> bool:
@@ -1203,7 +1364,7 @@ func _vertical_phases(obs: DiveObstacle, label: String) -> bool:
 func _collision_matrix() -> bool:
 	var obs: DiveObstacle = load("res://scenes/deep_dive/dive_obstacle.tscn").instantiate()
 	root.add_child(obs)
-	var counts: Dictionary = {"net": 0, "rock": 0, "arch": 0, "mine": 0, "jelly": 0, "wreck": 0}
+	var counts: Dictionary = {"net": 0, "rock": 0, "mine": 0, "wreck": 0}
 	var patterns: Dictionary = {}
 	var kinds := PackedStringArray(["net", "pillar", "mine", "jelly", "wreck"])
 	var ok := true
@@ -1225,6 +1386,18 @@ func _collision_matrix() -> bool:
 								ok = false
 							continue
 						counts[label] = int(counts[label]) + 1
+						if kind == "jelly" and not _mine_only(obs):
+							push_error("[deep-dive] jelly slot L%d drew an unapproved sprite" % lane)
+							ok = false
+							break
+						if kind == "wreck" and not _planks_pose(obs, side == 0):
+							push_error("[deep-dive] wreck L%d side%d is not planks" % [lane, side])
+							ok = false
+							break
+						if kind == "pillar" and not _rocks_only(obs):
+							push_error("[deep-dive] pillar L%d used an unapproved rock" % lane)
+							ok = false
+							break
 						if not _expect_lanes(obs, "%s L%d x%d side%d v%d" % [label, lane, span, side, variant]):
 							ok = false
 							break
@@ -1241,6 +1414,7 @@ func _collision_matrix() -> bool:
 			break
 	if ok:
 		obs.present(_opening("net", 4, 1, 2, 0))
+		_align_band(obs)
 		if _lane_key(obs.occupied) != "1,2,3,5":
 			push_error("[deep-dive] wide net lanes [%s]" % _lane_key(obs.occupied))
 			ok = false
@@ -1256,23 +1430,21 @@ func _collision_matrix() -> bool:
 				ok = false
 		obs.present(_opening("pillar", 3, 1, 2, 1))
 		_align_band(obs)
-		if _lane_key(obs.occupied) != "2,4":
+		if _lane_key(obs.occupied) != "1,2,4,5":
 			push_error("[deep-dive] paired rocks lanes [%s]" % _lane_key(obs.occupied))
 			ok = false
 		else:
 			for lane in range(1, DeepDiveConfig.LANE_COUNT + 1):
 				_collision_scenarios += 1
-				var should_hit := lane == 2 or lane == 4
+				var should_hit := lane != 3
 				if obs.hits_player(lane, DeepDiveConfig.FISH_Y) != should_hit:
 					push_error("[deep-dive] paired rocks lane %d" % lane)
 					ok = false
 	obs.free()
-	print("[deep-dive] matrix net=%d rock=%d arch=%d mine=%d jelly=%d wreck=%d patterns=%d" % [
+	print("[deep-dive] matrix net=%d rock=%d mine=%d wreck=%d patterns=%d" % [
 		int(counts["net"]),
 		int(counts["rock"]),
-		int(counts["arch"]),
 		int(counts["mine"]),
-		int(counts["jelly"]),
 		int(counts["wreck"]),
 		patterns.size(),
 	])
@@ -1282,6 +1454,15 @@ func _collision_matrix() -> bool:
 				push_error("[deep-dive] matrix missed %s" % label)
 				ok = false
 	return ok
+
+
+func _park(motion: DiveMotion, lane: int) -> void:
+	motion.reset(RR.VIEW_W * 0.5)
+	var guard := 0
+	while motion.lane != lane and guard < 6:
+		guard += 1
+		motion.nudge(-1.0 if lane < motion.lane else 1.0)
+		motion.tick(1.0)
 
 
 func _slide_samples(motion: DiveMotion) -> bool:
@@ -1361,14 +1542,14 @@ func _collision_swipes() -> bool:
 	for extra in field._live:
 		if extra != rock:
 			extra.set_lethal(false)
-	rock.present(_opening("pillar", 4, 1, 0, 0))
-	if _lane_key(rock.occupied) != "3":
+	rock.present(_opening("pillar", 2, 1, 0, 0))
+	if _lane_key(rock.occupied) != "1,3,4,5":
 		push_error("[deep-dive] swipe obstacle lanes [%s]" % _lane_key(rock.occupied))
 		field.free()
 		return false
 	var reach := rock.band_half + DeepDiveConfig.fish_half_y()
 	rock.place(fish_y - rock.band_center + reach + 220.0)
-	motion.reset(RR.VIEW_W * 0.5)
+	_park(motion, 1)
 	motion.nudge(1.0)
 	var escaped := false
 	var escaped_hit := false
@@ -1377,16 +1558,14 @@ func _collision_swipes() -> bool:
 		field.tick(0.02, fish_y, motion.x)
 		if field.take_hit():
 			escaped_hit = true
-		if DeepDiveConfig.lane_at(motion.x) == 4 and motion.lane == 4:
+		if DeepDiveConfig.lane_at(motion.x) == 2 and motion.lane == 2:
 			escaped = true
 	if not escaped or escaped_hit:
 		push_error("[deep-dive] swipe-out escaped=%s hit=%s x=%.1f" % [escaped, escaped_hit, motion.x])
 		field.free()
 		return false
 	rock.place(fish_y - rock.band_center)
-	motion.reset(RR.VIEW_W * 0.5)
-	motion.nudge(1.0)
-	motion.tick(1.0)
+	_park(motion, 2)
 	field.tick(0.0, fish_y, motion.x)
 	var before_hit := field.take_hit()
 	motion.nudge(-1.0)
@@ -1395,16 +1574,17 @@ func _collision_swipes() -> bool:
 	for _step in 40:
 		motion.tick(0.016)
 		field.tick(0.0, fish_y, motion.x)
-		var visual := DeepDiveConfig.lane_at(motion.x)
+		var radius := DeepDiveConfig.fish_half_y()
+		var in_gap := motion.x - radius >= rock.gap_x - 0.01 and motion.x + radius <= rock.gap_x + rock.gap_w + 0.01
 		var hit := field.take_hit()
-		if visual == 4:
+		if in_gap:
 			if hit:
 				held_safe = false
-		elif visual == 3:
-			entered = hit
-			break
 		elif hit:
-			held_safe = false
+			# The open lane keeps a few pixels of water so art stays out of it.
+			# The hit is the blocked lane itself, not the first pixel past the edge.
+			entered = true
+			break
 	field.halt()
 	field.free()
 	_collision_scenarios += 8
@@ -1422,19 +1602,34 @@ func _collision_play() -> bool:
 		push_error("[deep-dive] decor count %d" % field._decor.size())
 		field.free()
 		return false
-	var saw_coral := false
+	var saw_b := false
+	var saw_d := false
 	for i in DiveField.DECOR:
 		var decor_name := DiveAssets.decor_id(i)
-		if decor_name.begins_with("coral"):
-			saw_coral = true
+		if decor_name == "bubbles_b":
+			saw_b = true
+		elif decor_name == "bubbles_d":
+			saw_d = true
+		else:
+			push_error("[deep-dive] decor %s is not an approved bubble" % decor_name)
+			field.free()
+			return false
 		_collision_scenarios += 1
-	if not saw_coral:
-		push_error("[deep-dive] dive decor has no coral")
+	if not saw_b or not saw_d:
+		push_error("[deep-dive] dive decor is missing a bubble sheet")
 		field.free()
 		return false
+	field.start(4, 20)
 	for spr in field._decor:
 		if spr.has_method("hits_player"):
-			push_error("[deep-dive] coral decor is an obstacle")
+			push_error("[deep-dive] bubble decor is an obstacle")
+			field.free()
+			return false
+		if spr.texture == null:
+			continue
+		var half := float(spr.texture.get_width()) * spr.scale.x * 0.5
+		if spr.position.x - half < -1.0 or spr.position.x + half > RR.VIEW_W + 1.0:
+			push_error("[deep-dive] bubble clipped at x %.1f" % spr.position.x)
 			field.free()
 			return false
 	var safe_frames := 0
@@ -1450,29 +1645,24 @@ func _collision_play() -> bool:
 		var t := 0.0
 		while t < DeepDiveConfig.DURATION:
 			t += DT
-			var blocked: Dictionary = {}
+			var aim := DeepDiveConfig.lane_center(3)
+			var best_y := 100000.0
+			var aimed := false
 			for obs in field._live:
-				if _band_reaches(obs, fish_y):
-					for lane in obs.occupied:
-						blocked[int(lane)] = true
 				if watched == null and obs.active:
 					watched = obs
-			var open_lane := 0
-			for lane in range(1, DeepDiveConfig.LANE_COUNT + 1):
-				if not blocked.has(lane):
-					open_lane = lane
-					break
-			if open_lane == 0:
-				field.tick(DT, fish_y, DeepDiveConfig.lane_center(3))
-				field.take_hit()
-			else:
-				field.tick(DT, fish_y, DeepDiveConfig.lane_center(open_lane))
-				if field.take_hit():
-					push_error("[deep-dive] stage %d safe lane %d died at t=%.2f" % [stage, open_lane, t])
+				if _band_reaches(obs, fish_y) and obs.position.y < best_y:
+					best_y = obs.position.y
+					aim = obs.gap_x + obs.gap_w * 0.5
+					aimed = true
+			field.tick(DT, fish_y, aim)
+			if field.take_hit():
+				if aimed:
+					push_error("[deep-dive] stage %d opening %.1f died at t=%.2f" % [stage, aim, t])
 					field.free()
 					return false
-				if not blocked.is_empty():
-					safe_frames += 1
+			elif aimed:
+				safe_frames += 1
 			if watched != null and not field._live.has(watched):
 				released = true
 		if field.live_count() > 0:
@@ -1541,7 +1731,7 @@ func _collision_play() -> bool:
 	_align_band(hazard)
 	var motion: DiveMotion = game.get("_motion")
 	motion.lane = 1
-	motion._to = DeepDiveConfig.lane_center(3)
+	motion._to = DeepDiveConfig.lane_center(1)
 	motion.x = motion._to
 	motion._elapsed = motion._duration
 	game.call("_update_dive_actor", 0.0)

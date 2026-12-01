@@ -53,6 +53,13 @@ static func lane_center(lane: int) -> float:
 	return RR.VIEW_W * 0.5 + float(clamped - CENTER_LANE) * LANE_GAP
 
 
+# The open lane is this full column. Fish, sprites, and collision all use
+# lane_center(); this is the same edge, not a second measurement.
+static func lane_window(lane: int) -> Vector2:
+	var center := lane_center(lane)
+	return Vector2(center - LANE_GAP * 0.5, LANE_GAP)
+
+
 static func one_lane_gap() -> float:
 	return LANE_CLEAR * 2.0
 
@@ -64,22 +71,86 @@ static func lanes_reachable(seconds: float) -> int:
 	return maxi(1, int(floor(usable / LANE_SLIDE)))
 
 
-# Editor-only lane overlay. A release export never draws it, even if this
-# is flipped on, because collision_debug() also requires a debug build.
+# Editor-only lane overlay. A release export never draws it. The dive test
+# panel flips show_bodies, and collision_debug() still requires the editor.
 const DEBUG_LANES := false
+static var show_bodies := false
+static var freeze_on_death := false
 # A blocked lane counts when the solid body covers this much of it. A sliver
 # from padding or a shape that only touches the boundary does not.
 const LANE_BODY := 0.35
 
 
+static func editor_tools() -> bool:
+	return OS.has_feature("editor") and not OS.has_feature("template")
+
+
 static func collision_debug() -> bool:
-	return DEBUG_LANES and OS.is_debug_build()
+	if not show_bodies and not DEBUG_LANES:
+		return false
+	return editor_tools()
 
 
 # Vertical radius of the fish capsule. The dive holds that capsule sideways,
-# so this is how far the body reaches above and below FISH_Y.
+# so this is how far the body reaches above and below FISH_Y. The capsule is
+# a circle, so the same radius is the horizontal reach through an opening.
 static func fish_half_y() -> float:
 	return RR.FISH_HIT * 1.12
+
+
+static func fish_diameter() -> float:
+	return fish_half_y() * 2.0
+
+
+# Opening width as a multiple of the fish collision diameter. These are the
+# starting sizes; the course still has to be reachable at the current slide
+# speed, and the controls are not part of the difficulty.
+static func opening_multiplier(dive_number: int) -> float:
+	var n := maxi(1, dive_number)
+	if n >= 16:
+		return 1.6
+	if n >= 13:
+		return 1.8
+	if n >= 10:
+		return 2.0
+	if n >= 7:
+		return 2.3
+	if n >= 4:
+		return 2.6
+	return 3.0
+
+
+static func opening_width(dive_number: int) -> float:
+	return fish_diameter() * opening_multiplier(dive_number)
+
+
+# One opening centered on a lane. The width stays on the dive's target.
+# A lane near the screen edge is shifted inward so the gap keeps a 20px
+# margin, without narrowing it.
+static func passage_gap(lane: int, dive_number: int) -> Vector2:
+	var gap_w := opening_width(dive_number)
+	var center := lane_center(lane)
+	var gap_x := center - gap_w * 0.5
+	var min_x := 20.0
+	var max_x := RR.VIEW_W - 20.0 - gap_w
+	if max_x < min_x:
+		max_x = min_x
+	gap_x = clampf(gap_x, min_x, max_x)
+	return Vector2(gap_x, gap_w)
+
+
+static func passage_fits(lane: int, gap_x: float, gap_w: float) -> bool:
+	return passage_fits_center(lane_center(lane), gap_x, gap_w)
+
+
+static func passage_fits_center(center: float, gap_x: float, gap_w: float) -> bool:
+	var need := fish_half_y()
+	return center - need >= gap_x - 0.01 and center + need <= gap_x + gap_w + 0.01
+
+
+# How fast a dive tap slides the fish. One lane width per LANE_SLIDE second.
+static func dive_slide_speed() -> float:
+	return LANE_GAP / LANE_SLIDE
 
 
 # Lane the fish sprite is in. DiveMotion.lane is the swipe destination and
@@ -120,13 +191,15 @@ static func profile(dive_number: int) -> Dictionary:
 	if n == 2:
 		kinds = PackedStringArray(["net", "pillar", "mine"])
 	elif n == 3:
+		# "jelly" keeps this dive's extra drifting slot and the same random
+		# stream. DiveObstacle draws that slot as an approved mine.
 		kinds = PackedStringArray(["net", "pillar", "mine", "jelly"])
 	elif n >= 4:
 		kinds = PackedStringArray(["net", "pillar", "mine", "jelly", "wreck"])
 	var lead := RR.screen_bottom() - FISH_Y + 220.0
 	return {
 		"scroll": DEEP_DIVE_SPEED,
-		"min_gap": one_lane_gap(),
+		"min_gap": LANE_GAP,
 		"spacing": DEEP_DIVE_SPACING,
 		"kinds": kinds,
 		"duration": DURATION,

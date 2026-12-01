@@ -159,6 +159,22 @@ static func harpoon_lane_of(y: float) -> int:
 	return clampi(int((y - band.x) / harpoon_lane_height()), 0, HARPOON_LANES - 1)
 
 
+# The warned lane is the rule. A neighboring spear's tall hitbox does not override it.
+static func harpoon_area_kills_at(fish_y: float, spear_lane: int, safe_lane: int) -> bool:
+	if harpoon_lane_of(fish_y) == safe_lane:
+		return false
+	if spear_lane == safe_lane:
+		return false
+	return true
+
+
+# fraction 0 is the previous physics pose. fraction 1 is the authoritative pose.
+static func presented_course_scroll(authoritative: float, last_step: float, fraction: float, moving: bool) -> float:
+	if not moving:
+		return authoritative
+	return authoritative - last_step * (1.0 - clampf(fraction, 0.0, 1.0))
+
+
 static func screen_bottom() -> float:
 	# KEEP_WIDTH on a tall phone grows the viewport past VIEW_H. Desktop KEEP
 	# stays at 540x960, so this returns VIEW_H and the original layout is unchanged.

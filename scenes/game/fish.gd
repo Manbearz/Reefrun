@@ -133,6 +133,9 @@ func hold_dive(face: float) -> void:
 	motion_lock = true
 	dive_face = clampf(face, 0.0, 1.0)
 	velocity = Vector2.ZERO
+	# Dive obstacles are not interpolated. Match them so the drawn fish is the
+	# pose the dive hit test uses. Swimming restores inheritance below.
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 
 
 func set_dive_facing(pose: float, tilt: float) -> void:
@@ -142,6 +145,7 @@ func set_dive_facing(pose: float, tilt: float) -> void:
 
 func release_dive() -> void:
 	motion_lock = false
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT
 	dive_face = 0.0
 	dive_pose = 0.0
 	dive_tilt = 0.0
@@ -157,7 +161,7 @@ func release_dive() -> void:
 func tick(delta: float) -> void:
 	if motion_lock and alive:
 		_apply_dive_facing(delta)
-		if is_player and _hit_area and not _hit_area.get_overlapping_areas().is_empty():
+		if is_player and _fatal_overlap():
 			kill()
 		return
 	if not alive:
@@ -184,7 +188,7 @@ func tick(delta: float) -> void:
 	if position.y < RR.PLAY_TOP or position.y > RR.screen_bottom():
 		kill()
 		return
-	if _hit_area and not _hit_area.get_overlapping_areas().is_empty():
+	if _fatal_overlap():
 		kill()
 
 
@@ -257,9 +261,32 @@ func kill() -> void:
 		add_child(puff)
 
 
-func _on_hit(_area: Area2D) -> void:
-	if is_player:
+func _on_hit(area: Area2D) -> void:
+	if is_player and _overlap_kills(area):
 		kill()
+
+
+func _fatal_overlap() -> bool:
+	if _hit_area == null:
+		return false
+	for area in _hit_area.get_overlapping_areas():
+		if _overlap_kills(area):
+			return true
+	return false
+
+
+func _overlap_kills(area: Area2D) -> bool:
+	if area == null or motion_lock:
+		return false
+	var spear := area.get_parent()
+	if spear is ReefHarpoon:
+		var host: Node = self
+		while host:
+			if host.has_method("harpoon_area_kills"):
+				return bool(host.harpoon_area_kills(position.y, int(spear.lane)))
+			host = host.get_parent()
+		return true
+	return true
 
 
 func _tex(id: String) -> Texture2D:

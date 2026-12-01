@@ -10,6 +10,15 @@ func _init(host: Node) -> void:
 	_host = host
 
 
+func _apply_proxy(http: HTTPRequest) -> void:
+	var host := str(ProjectSettings.get_setting("network/http_proxy/host", ""))
+	var port := int(ProjectSettings.get_setting("network/http_proxy/port", 0))
+	if host.is_empty() or port <= 0:
+		return
+	http.set_http_proxy(host, port)
+	http.set_https_proxy(host, port)
+
+
 func cancel() -> void:
 	if _http != null and is_instance_valid(_http):
 		_http.cancel_request()
@@ -50,6 +59,9 @@ func _request_json(method: String, url: String, headers: PackedStringArray, body
 		"godot_request_error": 0,
 		"godot_http_result": -1,
 	}
+	if OS.get_environment("REEFRUN_SEAL_NETWORK") == "1":
+		result.error = "sealed"
+		return result
 	if not is_ready():
 		result.error = "not_configured"
 		return result
@@ -58,6 +70,7 @@ func _request_json(method: String, url: String, headers: PackedStringArray, body
 	var http := HTTPRequest.new()
 	http.timeout = 8.0
 	http.process_mode = Node.PROCESS_MODE_ALWAYS
+	_apply_proxy(http)
 	# Browsers decompress gzip before Godot reads the body, then still report
 	# Content-Encoding: gzip. Inflating that JSON again drops the response.
 	if OS.has_feature("web"):

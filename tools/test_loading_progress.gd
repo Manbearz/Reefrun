@@ -64,6 +64,12 @@ func _run() -> void:
 		_bad("missing handoff timestamps")
 	if not menu_ok:
 		_bad("main menu did not open")
+	if not DiveObstacle.masks_ready():
+		_bad("dive collision masks were not ready")
+	var rock := DiveAssets.tex("rock_c")
+	var mask: Dictionary = DiveObstacle._mask(rock) if rock != null else {}
+	if int(mask.get("w", 0)) < 8 or int(mask.get("h", 0)) < 8:
+		_bad("rock mask was not cached")
 	print("[boot-progress] timing screen=%.0f resources=%.0f spawned=%.0f shown=%.0f prepare=%.0f" % [
 		float(timing.get("screen", 0.0)),
 		float(timing.get("resources", 0.0)),

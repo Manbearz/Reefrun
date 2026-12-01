@@ -26,7 +26,11 @@ func _init() -> void:
 			push_error("path mismatch t=%d %s %s" % [i, a[i], b[i]])
 			break
 	print("[replay] identical path=%s samples=%d last_y=%.3f store=%s fill=%s" % [path_ok, a.size(), a[a.size() - 1], store_ok, fill_ok])
-	quit(0 if course_ok and path_ok and store_ok and fill_ok else 1)
+	var live_ok := _test_live_versus_playback()
+	var hz := int(ProjectSettings.get_setting("physics/common/physics_ticks_per_second"))
+	var hz_ok := hz == 60
+	print("[replay] physics_hz=%d live=%s" % [hz, live_ok])
+	quit(0 if course_ok and path_ok and store_ok and fill_ok and live_ok and hz_ok else 1)
 
 
 func _test_store() -> bool:
@@ -122,6 +126,125 @@ func _real(seed: int, player_id: String, run_id: String, name: String):
 	run.player_id = player_id
 	run.run_id = run_id
 	return run
+
+
+func _test_live_versus_playback() -> bool:
+	# Inputs are the match ticks on which the player pressed flap.
+	# Tick 0 is the opening flap. Later presses integrate on the next step.
+	var inputs := PackedInt32Array([0, 17, 35, 60])
+	var live := _live(inputs, 120)
+	var recorded: PackedInt32Array = live["recorded"]
+	var run = GhostRunScript.new()
+	run.version = GhostRunScript.VERSION
+	run.source = GhostRunScript.SOURCE_REAL
+	run.flap_ticks = recorded
+	var played := _playback(run, 120)
+	var legacy = GhostRunScript.new()
+	legacy.version = GhostRunScript.VERSION_LEGACY
+	legacy.source = GhostRunScript.SOURCE_REAL
+	legacy.flap_ticks = run.legacy_flap_ticks()
+	var legacy_played := _playback(legacy, 120)
+	var repo = load("res://scripts/backend/supabase_ghost_repository.gd").new()
+	var row := {
+		"course_seed": 1,
+		"flap_ticks": _array_of(legacy.flap_ticks),
+		"death_tick": 90,
+		"score": 2,
+		"physics_version": RR.PHYSICS_VERSION,
+		"course_version": RR.COURSE_VERSION,
+	}
+	var downloaded = repo._from_row(row)
+	var download_ok: bool = downloaded != null and downloaded.version == GhostRunScript.VERSION_LEGACY
+	var downloaded_played := _playback(downloaded, 120)
+	var path: PackedFloat32Array = live["path"]
+	var match := _same_path(path, played) and _same_path(path, legacy_played) and _same_path(path, downloaded_played)
+	var opening_ok: bool = recorded.size() > 0 and int(recorded[0]) == 0
+	var shifted_ok: bool = legacy.flap_ticks.size() == recorded.size()
+	if shifted_ok:
+		for i in recorded.size():
+			var want := 0 if int(recorded[i]) <= 0 else int(recorded[i]) - 1
+			if int(legacy.flap_ticks[i]) != want:
+				shifted_ok = false
+	var death_ok := true
+	var fish_y := RR.VIEW_H * 0.42
+	var ghost_y := fish_y
+	if absf(path[path.size() - 1] - played[played.size() - 1]) > 0.001:
+		death_ok = false
+	print("[replay] live_vs_playback=%s opening=%s legacy=%s download=%s samples=%d fish_y=%.3f ghost_y=%.3f" % [
+		match and opening_ok and shifted_ok and download_ok and death_ok,
+		opening_ok,
+		shifted_ok,
+		download_ok,
+		path.size(),
+		path[path.size() - 1],
+		played[played.size() - 1],
+	])
+	ghost_y = played[played.size() - 1]
+	return match and opening_ok and shifted_ok and download_ok and death_ok and is_equal_approx(path[path.size() - 1], ghost_y)
+
+
+func _live(inputs: PackedInt32Array, ticks: int) -> Dictionary:
+	var y := RR.VIEW_H * 0.42
+	var v := 0.0
+	var recorded := PackedInt32Array()
+	if _contains(inputs, 0):
+		v = -RR.FLAP
+		recorded.append(0)
+	var out := PackedFloat32Array()
+	out.append(y)
+	for t in range(1, ticks):
+		# A press sampled when match_tick was t - 1 integrates on this step.
+		if t - 1 > 0 and _contains(inputs, t - 1):
+			v = -RR.FLAP
+			recorded.append(t)
+		v = minf(v + RR.GRAVITY * DT, RR.TERMINAL)
+		y += v * DT
+		out.append(y)
+	return {"path": out, "recorded": recorded}
+
+
+func _playback(run, ticks: int) -> PackedFloat32Array:
+	var y := RR.VIEW_H * 0.42
+	var v := 0.0
+	var fi := 0
+	var flaps: PackedInt32Array = run.flap_ticks
+	if fi < flaps.size() and int(run.flap_apply_tick(int(flaps[fi]))) == 0:
+		v = -RR.FLAP
+		fi += 1
+	var out := PackedFloat32Array()
+	out.append(y)
+	for t in range(1, ticks):
+		if fi < flaps.size() and int(run.flap_apply_tick(int(flaps[fi]))) == t:
+			v = -RR.FLAP
+			fi += 1
+		v = minf(v + RR.GRAVITY * DT, RR.TERMINAL)
+		y += v * DT
+		out.append(y)
+	return out
+
+
+func _contains(values: PackedInt32Array, needle: int) -> bool:
+	for value in values:
+		if int(value) == needle:
+			return true
+	return false
+
+
+func _same_path(a: PackedFloat32Array, b: PackedFloat32Array) -> bool:
+	if a.size() != b.size() or a.is_empty():
+		return false
+	for i in a.size():
+		if not is_equal_approx(a[i], b[i]):
+			push_error("live/playback mismatch t=%d %s %s" % [i, a[i], b[i]])
+			return false
+	return true
+
+
+func _array_of(ticks: PackedInt32Array) -> Array:
+	var out: Array = []
+	for tick in ticks:
+		out.append(int(tick))
+	return out
 
 
 func _sim(flaps: PackedInt32Array, ticks: int) -> PackedFloat32Array:

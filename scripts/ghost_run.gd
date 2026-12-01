@@ -1,7 +1,10 @@
 class_name GhostRun
 extends RefCounted
 
-const VERSION := 1
+const VERSION_LEGACY := 1
+# Flap ticks are the physics tick they are integrated on. Version 1 real runs
+# stored the tick before that integration, except the opening flap at 0.
+const VERSION := 2
 const PHYSICS_VERSION := 1
 const COURSE_VERSION := 1
 const SOURCE_REAL := "REAL_PLAYER"
@@ -36,10 +39,31 @@ func label() -> String:
 
 func is_compatible() -> bool:
 	return (
-		version == VERSION
+		version >= VERSION_LEGACY
+		and version <= VERSION
 		and physics_version == RR.PHYSICS_VERSION
 		and course_version == RR.COURSE_VERSION
 	)
+
+
+# Tick on which playback must call flap(), immediately before that step integrates.
+func flap_apply_tick(stored: int) -> int:
+	if version >= VERSION:
+		return stored
+	if source == SOURCE_REAL and stored > 0:
+		return stored + 1
+	return stored
+
+
+# Server rows have no version column. Upload the legacy numbering so a download
+# without a version still applies on the same physics tick.
+func legacy_flap_ticks() -> PackedInt32Array:
+	if version < VERSION:
+		return flap_ticks
+	var out := PackedInt32Array()
+	for stored in flap_ticks:
+		out.append(0 if int(stored) <= 0 else int(stored) - 1)
+	return out
 
 
 func is_valid() -> bool:

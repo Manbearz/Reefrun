@@ -97,6 +97,14 @@ static func preload_all() -> void:
 		tex(id)
 
 
+static func remember(id: String, texture: Texture2D) -> void:
+	if _cache.has(id) and _cache[id] != null:
+		_pending.erase(id)
+		return
+	_cache[id] = texture
+	_pending.erase(id)
+
+
 static func _take(id: String, path: String) -> void:
 	if _cache.has(id):
 		_pending.erase(id)
@@ -111,21 +119,29 @@ static func net_id(variant: int) -> String:
 	return names[posmod(variant, names.size())]
 
 
-static func rock_id(variant: int) -> String:
-	var names := ["rock_a", "rock_b", "rock_c", "rock_d", "rock_e", "rock_f", "rock_g", "rock_h"]
+# Approved Deep Dive scenery. Contact sheets 02, 05, 06, and 07.
+# Left rocks keep the source facing. Right rocks are the mirrored facing,
+# and rock_b exists only on the right. Other rock files stay on disk.
+static func rock_id(variant: int, left: bool) -> String:
+	var names := ["rock_c", "rock_d", "rock_e", "rock_f"] if left else ["rock_b", "rock_c", "rock_d", "rock_e", "rock_f"]
 	return names[posmod(variant, names.size())]
 
 
 static func mine_id(variant: int) -> String:
-	var names := ["mine_a", "mine_b", "mine_c", "mine_d", "mine_chain_a", "mine_chain_b"]
-	return names[posmod(variant, names.size())]
-
-
-static func jelly_id(variant: int) -> String:
-	var names := ["jelly_purple", "jelly_blue", "jelly_orange", "jelly_small"]
+	var names := ["mine_a", "mine_b", "mine_c"]
 	return names[posmod(variant, names.size())]
 
 
 static func decor_id(variant: int) -> String:
-	var names := ["seaweed_a", "seaweed_c", "seaweed_e", "coral_a", "coral_c", "bubbles_b", "bubbles_d", "coral_b"]
+	var names := ["bubbles_b", "bubbles_d"]
 	return names[posmod(variant, names.size())]
+
+
+# Seat a bubble fully inside the view. Wide sprites used to sit on x = 36
+# and lose their outer edge.
+static func decor_anchor_x(index: int, tex: Texture2D, scale: float) -> float:
+	var half := 18.0
+	if tex != null:
+		half = float(tex.get_width()) * absf(scale) * 0.5
+	var edge := half + 8.0
+	return edge if index % 2 == 0 else RR.VIEW_W - edge

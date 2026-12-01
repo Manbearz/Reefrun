@@ -40,6 +40,11 @@ func _from_row(row: Variant):
 	if typeof(row) != TYPE_DICTIONARY:
 		return null
 	var run = GhostRunScript.new()
+	# Server rows have no version column. Missing means the legacy tick numbering.
+	if row.has("version"):
+		run.version = int(row.get("version", GhostRunScript.VERSION_LEGACY))
+	else:
+		run.version = GhostRunScript.VERSION_LEGACY
 	run.course_seed = int(row.get("course_seed", 0))
 	run.challenge_id = str(row.get("challenge_id", ""))
 	run.physics_version = int(row.get("physics_version", 1))

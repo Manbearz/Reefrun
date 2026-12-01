@@ -49,6 +49,7 @@ func _ready() -> void:
 	_build()
 	_ids = _priority_first(Sprites.boot_ids())
 	_request_menu()
+	DiveObstacle.start_mask_warm()
 	_kick()
 	set_process(true)
 	_stamp("screen")
@@ -64,6 +65,7 @@ func _process(delta: float) -> void:
 	elif _menu_node == null:
 		_kick()
 		_poll()
+		DiveObstacle.warm_one_mask()
 		_try_open()
 	_follow(delta)
 	_layout()
@@ -249,6 +251,8 @@ func _assets_done() -> bool:
 
 func _try_open() -> void:
 	if _menu_node != null or _handoff:
+		return
+	if not DiveObstacle.masks_ready():
 		return
 	if not _assets_done():
 		_set_status("")

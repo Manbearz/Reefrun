@@ -1,12 +1,24 @@
 extends Node
 
 const POOL_SIZE := 8
+const DIVE_VOICES := 3
+# Slide clips stay under the coin, harpoon, and death cues.
+const SLIDE_VOLUME := -20.0
+const RUSH_VOLUME := -16.0
 
 var _streams: Dictionary = {}
 var _players: Array[AudioStreamPlayer] = []
 var _next_player := 0
+var _dive_players: Array[AudioStreamPlayer2D] = []
 var _music: AudioStreamPlayer
+var _music_suspended := false
 var bypass_swim := false
+var _slide_lock_until := 0.0
+var _slide_distance := 0.0
+var _slide_direction := 0.0
+var _descend_at := -1.0
+var _ascend_at := -1.0
+var dive_slide_plays := 0
 
 
 func _ready() -> void:
@@ -18,11 +30,26 @@ func _ready() -> void:
 	_streams["splat"] = load("res://assets/sfx/splat.wav")
 	_streams["death"] = load("res://assets/sfx/death.wav")
 	_streams["whoosh"] = load("res://assets/sfx/whoosh.wav")
+	# Original synthesized clips. Short muffled noise with a soft pitch drift.
+	_streams["dive_slide_short"] = load("res://assets/sfx/dive_slide_short.wav")
+	_streams["dive_slide_mid"] = load("res://assets/sfx/dive_slide_mid.wav")
+	_streams["dive_slide_long"] = load("res://assets/sfx/dive_slide_long.wav")
+	_streams["dive_descend"] = load("res://assets/sfx/dive_descend.wav")
+	_streams["dive_ascend"] = load("res://assets/sfx/dive_ascend.wav")
 	bypass_swim = _detect_bypass_swim()
 	for i in POOL_SIZE:
 		var player := AudioStreamPlayer.new()
 		add_child(player)
 		_players.append(player)
+	for i in DIVE_VOICES:
+		var voice := AudioStreamPlayer2D.new()
+		voice.process_mode = Node.PROCESS_MODE_PAUSABLE
+		voice.attenuation = 0.0
+		voice.panning_strength = 0.55
+		voice.max_distance = 4096.0
+		voice.bus = "Master"
+		add_child(voice)
+		_dive_players.append(voice)
 	_start_music()
 	prewarm()
 
@@ -51,6 +78,50 @@ func play(id: String, volume_db: float = 0.0) -> void:
 	player.play()
 
 
+# direction < 0 slides left. distance is the pixels the fish will actually travel.
+# A tap that does not change the destination never reaches this with a real distance.
+func play_dive_slide(direction: float, distance: float) -> void:
+	if not _effects_open() or _dive_players.is_empty():
+		return
+	if absf(direction) < 0.01 or distance < 4.0:
+		return
+	var now := Time.get_ticks_msec() * 0.001
+	var voice := _dive_players[0]
+	var longer := distance > _slide_distance + 12.0
+	var flipped := absf(_slide_direction) > 0.01 and signf(direction) != signf(_slide_direction)
+	if now < _slide_lock_until and not longer and not flipped:
+		return
+	var id := "dive_slide_short"
+	if distance >= 160.0:
+		id = "dive_slide_long"
+	elif distance >= 80.0:
+		id = "dive_slide_mid"
+	var stream := _streams.get(id) as AudioStream
+	if stream == null:
+		return
+	_slide_lock_until = now + 0.09
+	_slide_distance = distance
+	_slide_direction = direction
+	dive_slide_plays += 1
+	_start_voice(voice, stream, SLIDE_VOLUME + randf_range(-1.5, 1.5), randf_range(0.92, 1.08), signf(direction) * 48.0)
+
+
+func play_dive_descend() -> void:
+	_play_rush("dive_descend", false)
+
+
+func play_dive_ascend() -> void:
+	_play_rush("dive_ascend", true)
+
+
+func stop_dive() -> void:
+	for voice in _dive_players:
+		voice.stop()
+	_slide_lock_until = 0.0
+	_slide_distance = 0.0
+	_slide_direction = 0.0
+
+
 func stop(id: String) -> void:
 	var stream := _streams.get(id) as AudioStream
 	if stream == null:
@@ -63,6 +134,52 @@ func stop(id: String) -> void:
 func prewarm() -> void:
 	for id in ["swim", "checkpoint", "coin", "grappling", "whoosh"]:
 		play(id, -80.0)
+	if _dive_players.is_empty():
+		return
+	var voice := _dive_players[0]
+	for id in ["dive_slide_short", "dive_slide_mid", "dive_slide_long", "dive_descend", "dive_ascend"]:
+		var stream := _streams.get(id) as AudioStream
+		if stream == null:
+			continue
+		voice.stream = stream
+		voice.volume_db = -80.0
+		voice.pitch_scale = 1.0
+		voice.play()
+		voice.stop()
+
+
+func _play_rush(id: String, rising: bool) -> void:
+	if not _effects_open() or _dive_players.size() < 3:
+		return
+	var now := Time.get_ticks_msec() * 0.001
+	if rising:
+		if now - _ascend_at < 0.25:
+			return
+		_ascend_at = now
+	else:
+		if now - _descend_at < 0.25:
+			return
+		_descend_at = now
+	var stream := _streams.get(id) as AudioStream
+	if stream == null:
+		return
+	var voice := _dive_players[2 if rising else 1]
+	_start_voice(voice, stream, RUSH_VOLUME + randf_range(-1.0, 0.5), randf_range(0.97, 1.03), 0.0)
+
+
+func _start_voice(voice: AudioStreamPlayer2D, stream: AudioStream, volume_db: float, pitch: float, pan_x: float) -> void:
+	if voice.playing:
+		voice.stop()
+	voice.stream = stream
+	voice.volume_db = volume_db
+	voice.pitch_scale = pitch
+	voice.position = Vector2(pan_x, 0.0)
+	voice.play()
+
+
+func _effects_open() -> bool:
+	var bus := AudioServer.get_bus_index("Master")
+	return bus < 0 or not AudioServer.is_bus_mute(bus)
 
 
 func _detect_bypass_swim() -> bool:
@@ -74,6 +191,16 @@ func _detect_bypass_swim() -> bool:
 		if str(flag) == "1":
 			return true
 	return false
+
+
+func set_suspended(suspended: bool) -> void:
+	_music_suspended = suspended
+	if _music != null:
+		_music.stream_paused = suspended
+	for voice in _dive_players:
+		voice.stream_paused = suspended
+		if suspended and voice.playing:
+			voice.stop()
 
 
 func _start_music() -> void:

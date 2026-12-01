@@ -52,6 +52,8 @@ func _run() -> void:
 	_check("unlimited_dive_bounded", bool(unlimited["dive_bounded"]))
 	_check("unlimited_audio_fixed", bool(unlimited["audio_fixed"]))
 	_check("unlimited_coins_bounded", bool(unlimited["coins_bounded"]))
+	_check("unlimited_coins_collected", int(unlimited["coins_gained"]) > 0, "gained=%d" % int(unlimited["coins_gained"]))
+	_check("unlimited_saves_batched", int(unlimited["save_writes"]) == 0, "writes=%d gained=%d" % [int(unlimited["save_writes"]), int(unlimited["coins_gained"])])
 	var daily: Dictionary = _simulate("daily", 1, DAILY_MARKS, 1000)
 	_check("daily_reached", int(daily["score"]) >= 1000, "score=%d steps=%d" % [int(daily["score"]), int(daily["steps"])])
 	_check("daily_pipes_bounded", bool(daily["pipes_bounded"]))
@@ -88,6 +90,13 @@ func _simulate(mode: String, seed: int, marks: Array[int], target: int) -> Dicti
 	var coins_bounded := true
 	var peak_coins := 0
 	var peak_coin_nodes := 0
+	var session := root.get_node("GameSession")
+	var coins_before := int(session.coins)
+	var writes_before := int(session.save_writes)
+	var normal_wallet := mode == "unlimited"
+	if normal_wallet:
+		session.practice_daily = false
+		session.set_swim_save_hold(true)
 	var harpoon_base: int = game._harpoons.size()
 	var audio_base: int = _audio_players(sfx)
 	var early_us := 0
@@ -193,6 +202,15 @@ func _simulate(mode: String, seed: int, marks: Array[int], target: int) -> Dicti
 		game._harpoon_lanes.size(),
 		0 if game._events == null else game._events.fired_log.size(),
 	])
+	var coins_gained := 0
+	var save_writes := 0
+	if normal_wallet:
+		coins_gained = int(session.coins) - coins_before
+		save_writes = int(session.save_writes) - writes_before
+		print("[perf] coin_saves mode=%s gained=%d writes_during=%d writes_if_each_pickup=%d" % [mode, coins_gained, save_writes, coins_gained])
+		session.coins = coins_before
+		session._save_dirty = false
+		session.set_swim_save_hold(false)
 	var snapshot := {
 		"score": final_score,
 		"steps": steps,
@@ -201,6 +219,8 @@ func _simulate(mode: String, seed: int, marks: Array[int], target: int) -> Dicti
 		"dive_bounded": dive_bounded,
 		"audio_fixed": audio_fixed,
 		"coins_bounded": coins_bounded,
+		"coins_gained": coins_gained,
+		"save_writes": save_writes,
 	}
 	game.free()
 	return snapshot
