@@ -64,6 +64,7 @@ var _auth_logged := false
 var _refresh_busy := false
 var _daily_busy := false
 var _daily_stop := false
+var _life_request := false
 var _lb_period_date := ""
 var _lb_checked_date := ""
 var _daily_roll_checked := ""
@@ -323,7 +324,7 @@ func claim_daily_attempt() -> Dictionary:
 		if parsed.get("ok", false) or parsed.get("already_used", false):
 			break
 		var status := int(parsed.get("status", 0))
-		if status != 0 and status < 500:
+		if not DailyAttemptScript.keep_claim_key(status):
 			break
 	if parsed.get("ok", false) and typeof(parsed.get("challenge", {})) == TYPE_DICTIONARY:
 		_adopt_server_challenge(parsed["challenge"])
@@ -376,7 +377,12 @@ func start_daily_attempt(attempt_id: String) -> Dictionary:
 		if saw_uncertain:
 			continue
 		break
-	if parsed.get("already_started", false) and not parsed.get("started", false) and GameSession.has_method("clear_claim_key"):
+	if (
+		parsed.get("already_started", false)
+		and not parsed.get("started", false)
+		and GameSession.has_method("clear_claim_key")
+		and GameSession.pending_daily_phase() != "start"
+	):
 		GameSession.clear_claim_key()
 	if not bool(last_http.get("ok", false)) and not last_http.is_empty():
 		parsed["error"] = _useful_rpc_error(str(parsed.get("error", "")), last_http)
@@ -614,7 +620,24 @@ func upload_ghost_run(run) -> void:
 	call_deferred("_flush_uploads")
 
 
+func begin_life_request() -> void:
+	_life_request = true
+	_daily_stop = false
+
+
+func end_life_request() -> void:
+	_life_request = false
+
+
+func life_request_active() -> bool:
+	return _life_request
+
+
 func cancel_pre_match_requests() -> void:
+	# A claim or start may already have consumed a life. Closing the sheet
+	# must not abort that request or drop its result.
+	if _life_request:
+		return
 	_daily_stop = true
 	if _client != null and _client.has_method("cancel"):
 		_client.cancel()

@@ -151,6 +151,11 @@ var _missions: DailyMissionsOverlay
 var _modes_return := false
 var _mode_token := 0
 var _mode_busy := false
+var _daily_outcome_pending := false
+var _daily_close_requested := false
+var _daily_backgrounded := false
+var _daily_status_text := ""
+var _sealed_game_enters := 0
 var _launching := false
 var _daily_locked := false
 var _status_course: Dictionary = {}
@@ -1922,7 +1927,7 @@ func _build_mode_overlay() -> void:
 
 
 func _open_missions() -> void:
-	if _missions == null:
+	if _daily_outcome_pending or _missions == null:
 		return
 	_modes_return = _modes != null and _modes.visible
 	if _modes:
@@ -2817,6 +2822,10 @@ func _cache_for_status_merge() -> Array:
 func _open_modes() -> void:
 	if _modes == null:
 		return
+	if _daily_outcome_pending:
+		_modes.visible = true
+		_set_mode_note(DailyAttemptScript.WAITING_LABEL)
+		return
 	_mode_busy = false
 	_modes.visible = true
 	if _editor_daily_test_active():
@@ -2841,6 +2850,8 @@ func _open_modes() -> void:
 	_log_daily_menu("open")
 	if not _editor_daily_test_active() and not _daily_status_settled():
 		_refresh_daily_status()
+	if GameSession.has_unresolved_daily_start() and GameSession.pending_daily_phase() == "start":
+		_choose_daily()
 
 
 func _saved_attempts_spent() -> bool:
@@ -2853,6 +2864,10 @@ func _saved_attempts_spent() -> bool:
 
 
 func _close_modes() -> void:
+	if _daily_outcome_pending:
+		_daily_close_requested = true
+		_set_mode_note(DailyAttemptScript.WAITING_LABEL)
+		return
 	_mode_token += 1
 	_mode_busy = false
 	_modes_return = false
@@ -2866,11 +2881,19 @@ func _close_modes() -> void:
 		backend.cancel_pre_match_requests()
 
 
-func _set_mode_note(_text: String) -> void:
-	# The three fish and the locked artwork are the only status on this button.
+func _set_mode_note(text: String) -> void:
+	_daily_status_text = text.strip_edges()
 	if _mode_note == null:
 		return
-	_mode_note.visible = false
+	if _daily_status_text == "":
+		_mode_note.visible = false
+		_layout_mode_status()
+		return
+	var rect := _mode_view_rect(MODE_NOTE)
+	_mode_note.position = rect.position
+	_mode_note.configure(_daily_status_text, rect.size.y, rect.size, HORIZONTAL_ALIGNMENT_CENTER, false, true)
+	_mode_note.visible = true
+	_mode_note.modulate = Palette.GOLD
 	_layout_mode_status()
 
 
@@ -3233,7 +3256,7 @@ func _start_editor_daily_test() -> void:
 
 
 func _choose_unlimited() -> void:
-	if _mode_busy:
+	if _mode_busy or _daily_outcome_pending:
 		return
 	_begin_game(GameSession.MODE_UNLIMITED)
 
@@ -3245,125 +3268,275 @@ func _choose_daily() -> void:
 	if DailyTestModeScript.enabled():
 		_start_practice_daily()
 		return
-	if _mode_busy or _daily_checking or _status_busy:
-		_arm_daily_pending()
+	if _mode_busy or _daily_checking or _status_busy or _daily_outcome_pending:
+		if not _daily_outcome_pending:
+			_arm_daily_pending()
 		print("[daily] choose blocked busy=%s checking=%s button_disabled=%s" % [
-			str(_mode_busy),
+			str(_mode_busy or _daily_outcome_pending),
 			str(_daily_checking or _status_busy),
 			str(_daily_button != null and _daily_button.disabled),
 		])
 		return
-	if _daily_locked:
+	var unresolved := GameSession.has_unresolved_daily_start()
+	if not unresolved and _daily_locked:
 		print("[daily] choose blocked locked=true")
 		_show_daily_completed(_daily_resets_unix)
 		return
-	if _daily_lives <= 0:
-		print("[daily] choose blocked lives=%d" % _daily_lives)
-		if _daily_lives == 0:
-			_show_daily_completed(_daily_resets_unix)
-		else:
-			_hold_daily_until_status()
-		return
+	if not unresolved:
+		if _daily_lives <= 0:
+			print("[daily] choose blocked lives=%d" % _daily_lives)
+			if _daily_lives == 0:
+				_show_daily_completed(_daily_resets_unix)
+			else:
+				_hold_daily_until_status()
+			return
 	if not _daily_backend_ready():
 		print("[daily] choose blocked error=backend_not_ready")
 		_hold_daily_until_status()
 		return
+	var backend := get_node_or_null("/root/Backend")
+	if backend == null or not backend.has_session():
+		print("[daily] choose blocked error=no_session")
+		_set_mode_note("NOT CONNECTED")
+		_hold_daily_until_status()
+		return
+	if not _daily_identity_can_start():
+		print("[daily] choose blocked error=identity_mismatch")
+		_set_mode_note("NOT CONNECTED")
+		return
+	_retire_stale_daily_start(backend)
+	unresolved = GameSession.has_unresolved_daily_start()
 	_mode_busy = true
-	_mode_token += 1
-	var token := _mode_token
+	_daily_outcome_pending = true
+	_daily_close_requested = false
 	if _daily_button:
 		_daily_button.disabled = true
-	_set_mode_note("")
+	_set_mode_note(DailyAttemptScript.WAITING_LABEL)
 	_set_mode_reset("")
-	var backend := get_node_or_null("/root/Backend")
-	var claim: Dictionary = {}
-	if backend:
-		claim = await backend.claim_daily_attempt()
-	if not is_inside_tree() or token != _mode_token or _modes == null or not _modes.visible:
-		if claim.get("already_used", false) and DailyAttemptScript.lives_from_claim(claim) <= 0:
-			_daily_locked = true
-			_daily_resets_unix = int(claim.get("resets_at_unix", 0))
-		_mode_busy = false
+	if _modes:
+		_modes.visible = true
+	if backend.has_method("begin_life_request"):
+		backend.begin_life_request()
+	if unresolved and GameSession.pending_daily_phase() == "start":
+		await _resume_dispatched_start(backend)
 		return
-	if not claim.get("ok", false):
-		_mode_busy = false
+	if not await _claim_daily_life(backend):
+		return
+	if _daily_close_requested:
+		_release_daily_request(backend, false)
+		if _modes:
+			_modes.visible = false
+		_set_mode_note("")
+		return
+	var challenge := GameSession.stored_daily_challenge()
+	if str(challenge.get("attempt_id", "")) == "":
+		_release_daily_request(backend, true)
+		_set_mode_note("NOT CONNECTED")
+		return
+	if not GameSession.stage_daily_start(challenge):
+		print("[daily] choose blocked error=start_not_saved")
+		_release_daily_request(backend, false)
+		_set_mode_note("NOT CONNECTED")
+		return
+	if backend.has_method("prepare_claimed_daily"):
+		await backend.prepare_claimed_daily(challenge)
+	if not is_inside_tree():
+		_release_daily_request(backend, false)
+		return
+	if _daily_close_requested:
+		_release_daily_request(backend, false)
+		if _modes:
+			_modes.visible = false
+		_set_mode_note("")
+		return
+	await _dispatch_daily_start(backend, challenge, 0)
+
+
+func _daily_identity_can_start() -> bool:
+	var bound := GameSession.pending_daily_player_id()
+	if bound != "" and bound != str(GameSession.player_id):
+		return false
+	var backend := get_node_or_null("/root/Backend")
+	if backend == null or backend.auth == null:
+		return false
+	return not backend.auth.identity_mismatch and not backend.auth.identity_held
+
+
+func _retire_stale_daily_start(backend) -> void:
+	if not GameSession.has_unresolved_daily_start():
+		return
+	var server_day := ""
+	if backend != null and backend.has_method("_estimated_server_date"):
+		server_day = str(backend._estimated_server_date())
+	var course_day := str(_status_course.get("challenge_date", "")).substr(0, 10)
+	if GameSession.pending_day_is_older_than(server_day) or GameSession.pending_day_is_older_than(course_day):
+		GameSession.retire_daily_start_for_new_day()
+
+
+func _release_daily_request(backend, enable_daily: bool) -> void:
+	_daily_outcome_pending = false
+	_mode_busy = false
+	if backend != null and backend.has_method("end_life_request"):
+		backend.end_life_request()
+	if enable_daily and _daily_button and not _daily_locked and _daily_lives > 0:
+		_daily_button.disabled = false
+
+
+func _claim_daily_life(backend) -> bool:
+	if GameSession.pending_daily_phase() == "claim" and GameSession.pending_daily_attempt_id() != "":
+		return true
+	var key := ""
+	if GameSession.pending_daily_phase() == "claim":
+		key = str(GameSession.pending_daily_start.get("key", "")).strip_edges()
+	if key == "":
+		key = DailyAttemptScript.new_idempotency_key()
+	if not GameSession.stage_daily_claim(key):
+		print("[daily] choose blocked error=claim_not_saved")
+		_release_daily_request(backend, true)
+		_set_mode_note("NOT CONNECTED")
+		return false
+	var claim: Dictionary = await backend.claim_daily_attempt()
+	if not is_inside_tree():
+		_release_daily_request(backend, false)
+		return false
+	var claimed: Dictionary = claim.get("challenge", {})
+	if GameSession.challenge_is_older_than_saved(str(claimed.get("challenge_id", ""))):
+		print("[daily] choose ignored stale challenge")
+		_release_daily_request(backend, true)
+		_set_mode_note("NOT CONNECTED")
+		return false
+	if not bool(claim.get("ok", false)):
+		var status := int(claim.get("status", 0))
 		print("[daily] choose claim_failed status=%d already_used=%s error=%s" % [
-			int(claim.get("status", 0)),
+			status,
 			str(bool(claim.get("already_used", false))),
 			str(claim.get("error", "")),
 		])
-		if claim.get("already_used", false) and DailyAttemptScript.lives_from_claim(claim) <= 0:
-			_show_daily_completed(int(claim.get("resets_at_unix", 0)))
-		elif claim.get("already_used", false):
-			_apply_attempt_fish(DailyAttemptScript.lives_from_claim(claim))
-			if GameSession.has_method("clear_claim_key"):
-				GameSession.clear_claim_key()
-			if _daily_button:
-				_daily_button.disabled = false
+		if str(claim.get("error", "")) == "already_finalized":
+			_release_daily_request(backend, false)
 			_set_mode_note("")
-		elif _daily_button and not _daily_locked:
-			_daily_button.disabled = false
+			return false
+		if bool(claim.get("already_used", false)) and DailyAttemptScript.lives_from_claim(claim) <= 0:
+			_show_daily_completed(int(claim.get("resets_at_unix", 0)))
+			if GameSession.pending_daily_phase() != "start":
+				GameSession.abandon_failed_claim()
+		elif bool(claim.get("already_used", false)):
+			var left := DailyAttemptScript.lives_from_claim(claim)
+			if left >= 0 and (_daily_lives < 0 or left <= _daily_lives):
+				_apply_attempt_fish(left)
+			if GameSession.pending_daily_phase() != "start":
+				GameSession.abandon_failed_claim()
+		elif not DailyAttemptScript.keep_claim_key(status):
+			GameSession.abandon_failed_claim()
+		else:
+			_set_mode_note("NOT CONNECTED")
+		_release_daily_request(backend, not bool(claim.get("already_used", false)) or _daily_lives > 0)
+		return false
+	claimed["resets_at_unix"] = int(claim.get("resets_at_unix", 0))
+	if not GameSession.remember_claimed_course(claimed):
+		print("[daily] choose blocked error=claim_course_not_saved")
+		_release_daily_request(backend, true)
+		_set_mode_note("NOT CONNECTED")
+		return false
+	return true
+
+
+func _resume_dispatched_start(backend) -> void:
+	var challenge := GameSession.stored_daily_challenge()
+	if str(challenge.get("attempt_id", "")) == "":
+		_release_daily_request(backend, true)
+		_set_mode_note("NOT CONNECTED")
+		return
+	var claim: Dictionary = await backend.claim_daily_attempt()
+	if not is_inside_tree():
+		_release_daily_request(backend, false)
+		return
+	if str(claim.get("error", "")) == "already_finalized":
+		print("[daily] choose resume blocked finalized")
+		_release_daily_request(backend, _daily_lives > 0)
 		_set_mode_note("")
 		return
-	var challenge: Dictionary = claim.get("challenge", {})
-	_set_mode_note("")
-	if backend:
-		await backend.prepare_claimed_daily(challenge)
-	if not is_inside_tree() or token != _mode_token or _modes == null or not _modes.visible:
-		_mode_busy = false
+	await _dispatch_daily_start(backend, challenge, int(claim.get("resets_at_unix", 0)))
+
+
+func _dispatch_daily_start(backend, challenge: Dictionary, resets_unix: int) -> void:
+	if GameSession.pending_daily_phase() == "entered":
+		_release_daily_request(backend, _daily_lives > 0)
 		return
-	var started: Dictionary = {}
-	if backend:
-		started = await backend.start_daily_attempt(str(challenge.get("attempt_id", "")))
-	if not is_inside_tree() or token != _mode_token or _modes == null or not _modes.visible:
-		_mode_busy = false
+	var started: Dictionary = await backend.start_daily_attempt(str(challenge.get("attempt_id", "")))
+	if not is_inside_tree():
+		_release_daily_request(backend, false)
 		return
-	if not bool(started.get("started", false)):
-		_mode_busy = false
+	if GameSession.pending_daily_phase() == "entered":
+		_release_daily_request(backend, false)
+		return
+	if GameSession.challenge_is_older_than_saved(str(challenge.get("challenge_id", ""))):
+		print("[daily] choose ignored stale start")
+		_release_daily_request(backend, true)
+		_set_mode_note("NOT CONNECTED")
+		return
+	var enter := bool(started.get("started", false))
+	if (
+		not enter
+		and bool(started.get("already_started", false))
+		and GameSession.pending_daily_phase() == "start"
+	):
+		enter = true
+	if not enter:
+		var status := int(started.get("status", 0))
 		print("[daily] choose start_failed attempt_id=%s status=%d already_started=%s error=%s" % [
 			str(challenge.get("attempt_id", "")),
-			int(started.get("status", 0)),
+			status,
 			str(bool(started.get("already_started", false))),
 			str(started.get("error", "")),
 		])
 		if bool(started.get("already_started", false)) and DailyAttemptScript.lives_from_claim(started) <= 0:
-			_show_daily_completed(int(claim.get("resets_at_unix", 0)))
+			_show_daily_completed(resets_unix)
 		elif bool(started.get("already_started", false)):
-			_apply_attempt_fish(DailyAttemptScript.lives_from_claim(started))
-			if _daily_button:
-				_daily_button.disabled = false
+			var left := DailyAttemptScript.lives_from_claim(started)
+			if left >= 0 and (_daily_lives < 0 or left <= _daily_lives):
+				_apply_attempt_fish(left)
+		elif not DailyAttemptScript.outcome_uncertain(status):
 			_set_mode_note("")
-		elif _daily_button and not _daily_locked:
-			_daily_button.disabled = false
-		_set_mode_note("")
+		else:
+			_set_mode_note("NOT CONNECTED")
+		_release_daily_request(backend, _daily_lives > 0 and not _daily_locked)
 		return
+	_apply_confirmed_start(challenge, started, resets_unix)
 	print("[daily] choose enter_game attempt_id=%s seed=%d" % [
 		str(challenge.get("attempt_id", "")),
 		int(challenge.get("course_seed", 0)),
 	])
-	if bool(started.get("attempts_counted", false)):
-		var started_status := {
-			"ok": true,
-			"attempts_counted": true,
-			"attempts_remaining": int(started.get("attempts_remaining", 0)),
-			"challenge_id": str(challenge.get("challenge_id", "")),
-		}
-		if started.has("attempts_used"):
-			started_status["attempts_used"] = int(started.get("attempts_used", 0))
-		var merged: Dictionary = DailyAttemptScript.merge_lives(
-			GameSession.daily_attempt_challenge,
-			GameSession.daily_attempt_used,
-			started_status
-		)
-		if bool(merged.get("store", false)):
-			GameSession.note_ranked_attempts(
-				str(merged.get("challenge_id", "")),
-				int(merged.get("used", 0)),
-				int(claim.get("resets_at_unix", -1)),
-				bool(merged.get("authoritative", false))
-			)
-		_apply_attempt_fish(int(merged.get("lives", 0)))
+	_release_daily_request(backend, false)
 	_begin_claimed_game(challenge)
+
+
+func _apply_confirmed_start(challenge: Dictionary, started: Dictionary, resets_unix: int) -> void:
+	if not bool(started.get("attempts_counted", false)):
+		return
+	var started_status := {
+		"ok": true,
+		"attempts_counted": true,
+		"attempts_remaining": int(started.get("attempts_remaining", 0)),
+		"challenge_id": str(challenge.get("challenge_id", "")),
+	}
+	if started.has("attempts_used"):
+		started_status["attempts_used"] = int(started.get("attempts_used", 0))
+	var merged: Dictionary = DailyAttemptScript.merge_lives(
+		GameSession.daily_attempt_challenge,
+		GameSession.daily_attempt_used,
+		started_status
+	)
+	if bool(merged.get("store", false)):
+		GameSession.note_ranked_attempts(
+			str(merged.get("challenge_id", "")),
+			int(merged.get("used", 0)),
+			resets_unix,
+			bool(merged.get("authoritative", false))
+		)
+	var lives := int(merged.get("lives", -1))
+	if lives >= 0 and (_daily_lives < 0 or lives <= _daily_lives):
+		_apply_attempt_fish(lives)
 
 
 func _begin_claimed_game(challenge: Dictionary) -> void:
@@ -3387,8 +3560,27 @@ func _begin_game(mode: String) -> void:
 	await _open_game()
 
 
+func _notification(what: int) -> void:
+	if what != NOTIFICATION_APPLICATION_PAUSED and what != NOTIFICATION_APPLICATION_FOCUS_OUT and what != NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		return
+	if not _daily_outcome_pending:
+		return
+	_daily_backgrounded = true
+	_set_mode_note(DailyAttemptScript.WAITING_LABEL)
+
+
 func _open_game() -> void:
 	if _launching:
+		return
+	# Editor-binary tests only. An export template reports editor=false and
+	# template=true, so this variable cannot skip the game scene in a shipped build.
+	if (
+		OS.has_feature("editor")
+		and not OS.has_feature("template")
+		and OS.get_environment("REEFRUN_SKIP_GAME_SCENE") == "1"
+	):
+		_launching = true
+		_sealed_game_enters += 1
 		return
 	_launching = true
 	var sprites := get_node_or_null("/root/Sprites")

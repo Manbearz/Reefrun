@@ -29,6 +29,7 @@ var pending_finalizes: Array = []
 var pending_unlimited_score: int = 0
 var pending_unlimited_name: String = ""
 var pending_claim_key: String = ""
+var pending_daily_start: Dictionary = {}
 var daily_attempt_challenge: String = ""
 var daily_attempt_used: int = 0
 var daily_attempt_resets_unix: int = 0
@@ -736,7 +737,9 @@ func begin_claimed_daily(challenge: Dictionary) -> void:
 		return
 	match_mode = MODE_DAILY
 	commit_match_challenge(challenge)
-	clear_claim_key()
+	if not pending_daily_start.is_empty():
+		pending_daily_start["phase"] = "entered"
+	pending_claim_key = ""
 	last_score = 0
 	last_rank = RR.GHOST_COUNT + 1
 	last_alive_at_death = RR.GHOST_COUNT
@@ -999,6 +1002,7 @@ func _load() -> void:
 	pending_unlimited_score = int(cfg.get_value("pending", "unlimited_score", 0))
 	pending_unlimited_name = str(cfg.get_value("pending", "unlimited_name", ""))
 	pending_claim_key = str(cfg.get_value("pending", "claim_key", "")).strip_edges()
+	pending_daily_start = _decode_json_dict(str(cfg.get_value("pending", "daily_start", "{}")))
 	daily_attempt_challenge = str(cfg.get_value("pending", "daily_challenge", "")).strip_edges()
 	daily_attempt_used = clampi(int(cfg.get_value("pending", "daily_used", 0)), 0, DailyAttemptScript.ATTEMPT_LIMIT)
 	daily_attempt_resets_unix = int(cfg.get_value("pending", "daily_resets", 0))
@@ -1092,6 +1096,7 @@ func _build_profile_cfg() -> ConfigFile:
 	cfg.set_value("pending", "unlimited_score", pending_unlimited_score)
 	cfg.set_value("pending", "unlimited_name", pending_unlimited_name)
 	cfg.set_value("pending", "claim_key", pending_claim_key)
+	cfg.set_value("pending", "daily_start", JSON.stringify(pending_daily_start))
 	cfg.set_value("pending", "daily_challenge", daily_attempt_challenge)
 	cfg.set_value("pending", "daily_used", daily_attempt_used)
 	cfg.set_value("pending", "daily_resets", daily_attempt_resets_unix)
@@ -1206,6 +1211,159 @@ func clear_claim_key() -> void:
 	_save()
 
 
+func pending_daily_phase() -> String:
+	return str(pending_daily_start.get("phase", "")).strip_edges()
+
+
+func has_unresolved_daily_start() -> bool:
+	var phase := pending_daily_phase()
+	return phase == "claim" or phase == "start"
+
+
+func pending_daily_attempt_id() -> String:
+	return str(pending_daily_start.get("attempt_id", "")).strip_edges()
+
+
+func pending_daily_player_id() -> String:
+	return str(pending_daily_start.get("player_id", "")).strip_edges()
+
+
+func pending_day_is_older_than(server_date: String) -> bool:
+	var pending_day := str(pending_daily_start.get("challenge_date", "")).substr(0, 10)
+	var server_day := server_date.strip_edges().substr(0, 10)
+	if pending_day.length() != 10 or server_day.length() != 10:
+		return false
+	return pending_day < server_day
+
+
+func challenge_is_older_than_saved(challenge_id: String) -> bool:
+	var incoming := DailyAttemptScript.challenge_day(challenge_id)
+	var kept := DailyAttemptScript.challenge_day(daily_attempt_challenge)
+	return kept != "" and incoming != "" and incoming < kept
+
+
+func stage_daily_claim(key: String) -> bool:
+	var next := key.strip_edges()
+	if next == "":
+		return false
+	if _profile_hold:
+		return false
+	if pending_daily_phase() == "start":
+		return false
+	if pending_daily_phase() == "claim":
+		var existing := str(pending_daily_start.get("key", ""))
+		if existing != "" and existing != next:
+			return false
+		if existing == next:
+			return true
+	var previous := pending_daily_start.duplicate(true)
+	var previous_key := pending_claim_key
+	pending_daily_start = {
+		"phase": "claim",
+		"key": next,
+		"player_id": player_id,
+	}
+	pending_claim_key = next
+	if not _commit_profile():
+		pending_daily_start = previous
+		pending_claim_key = previous_key
+		return false
+	return true
+
+
+func remember_claimed_course(challenge: Dictionary) -> bool:
+	if _profile_hold or pending_daily_phase() == "start" or pending_daily_phase() == "entered":
+		return false
+	var attempt_id := str(challenge.get("attempt_id", "")).strip_edges()
+	if attempt_id == "" or pending_daily_phase() != "claim":
+		return false
+	var previous := pending_daily_start.duplicate(true)
+	pending_daily_start["attempt_id"] = attempt_id
+	pending_daily_start["challenge_id"] = str(challenge.get("challenge_id", "")).strip_edges()
+	pending_daily_start["challenge_date"] = str(challenge.get("challenge_date", "")).substr(0, 10)
+	pending_daily_start["course_seed"] = int(challenge.get("course_seed", 0))
+	pending_daily_start["course_version"] = int(challenge.get("course_version", 0))
+	pending_daily_start["physics_version"] = int(challenge.get("physics_version", 0))
+	pending_daily_start["resets_at_unix"] = int(challenge.get("resets_at_unix", pending_daily_start.get("resets_at_unix", 0)))
+	pending_daily_start["player_id"] = player_id
+	if not _commit_profile():
+		pending_daily_start = previous
+		return false
+	return true
+
+
+func stage_daily_start(challenge: Dictionary) -> bool:
+	if _profile_hold:
+		return false
+	var attempt_id := str(challenge.get("attempt_id", "")).strip_edges()
+	if attempt_id == "" or pending_daily_phase() == "entered":
+		return false
+	var existing := pending_daily_attempt_id()
+	if pending_daily_phase() == "start" and existing != "" and existing != attempt_id:
+		return false
+	if pending_daily_phase() == "start" and existing == attempt_id:
+		return true
+	var previous := pending_daily_start.duplicate(true)
+	var previous_key := pending_claim_key
+	if not pending_daily_start.has("key"):
+		pending_daily_start["key"] = pending_claim_key
+	pending_daily_start["phase"] = "start"
+	pending_daily_start["attempt_id"] = attempt_id
+	pending_daily_start["challenge_id"] = str(challenge.get("challenge_id", "")).strip_edges()
+	pending_daily_start["challenge_date"] = str(challenge.get("challenge_date", "")).substr(0, 10)
+	pending_daily_start["course_seed"] = int(challenge.get("course_seed", 0))
+	pending_daily_start["course_version"] = int(challenge.get("course_version", 0))
+	pending_daily_start["physics_version"] = int(challenge.get("physics_version", 0))
+	pending_daily_start["player_id"] = player_id
+	if pending_claim_key == "":
+		pending_claim_key = str(pending_daily_start.get("key", ""))
+	if not _commit_profile():
+		pending_daily_start = previous
+		pending_claim_key = previous_key
+		return false
+	return true
+
+
+func stored_daily_challenge() -> Dictionary:
+	var challenge := {
+		"attempt_id": pending_daily_attempt_id(),
+		"challenge_id": str(pending_daily_start.get("challenge_id", "")),
+		"challenge_date": str(pending_daily_start.get("challenge_date", "")),
+		"course_seed": int(pending_daily_start.get("course_seed", 0)),
+		"course_version": int(pending_daily_start.get("course_version", 0)),
+		"physics_version": int(pending_daily_start.get("physics_version", 0)),
+		"server_confirmed": true,
+	}
+	return challenge
+
+
+func abandon_failed_claim() -> void:
+	if pending_daily_phase() == "start":
+		return
+	pending_daily_start = {}
+	if pending_claim_key == "":
+		_save()
+		return
+	pending_claim_key = ""
+	_save()
+
+
+func retire_daily_start_for_new_day() -> void:
+	if pending_daily_start.is_empty():
+		return
+	pending_daily_start = {}
+	pending_claim_key = ""
+	_save()
+
+
+func _commit_profile() -> bool:
+	if _profile_hold:
+		return false
+	var before := save_writes
+	_save()
+	return not _profile_hold and not _save_dirty and save_writes > before
+
+
 # Confirmed starts for one server challenge. A different challenge id replaces
 # the day. Practice does not write. A lower count is kept only when the server
 # sent a matching attempts_used and attempts_remaining pair.
@@ -1214,6 +1372,8 @@ func note_ranked_attempts(challenge_id: String, used: int, resets_unix: int = -1
 		return
 	var cid := challenge_id.strip_edges()
 	if cid == "":
+		return
+	if challenge_is_older_than_saved(cid):
 		return
 	var next := clampi(used, 0, DailyAttemptScript.ATTEMPT_LIMIT)
 	if not authoritative and cid == daily_attempt_challenge and next < daily_attempt_used:

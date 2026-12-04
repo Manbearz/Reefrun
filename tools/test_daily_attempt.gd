@@ -200,6 +200,8 @@ func _test_transport_retry_still_enters() -> bool:
 	)
 	return (
 		DailyAttemptScript.start_attempt_uncertain(false, {"status": 0})
+		and DailyAttemptScript.start_attempt_uncertain(false, {"status": 408})
+		and DailyAttemptScript.start_attempt_uncertain(false, {"status": 429})
 		and DailyAttemptScript.start_attempt_uncertain(false, {"status": 503})
 		and not DailyAttemptScript.start_attempt_uncertain(false, {"status": 400})
 		and bool(recovered.get("started", false))
@@ -461,6 +463,8 @@ func _test_failed_claim_not_completed() -> bool:
 		and not DailyAttemptScript.keep_claim_key(404)
 		and not DailyAttemptScript.keep_claim_key(400)
 		and DailyAttemptScript.keep_claim_key(0)
+		and DailyAttemptScript.keep_claim_key(408)
+		and DailyAttemptScript.keep_claim_key(429)
 		and DailyAttemptScript.keep_claim_key(503)
 	)
 

@@ -153,7 +153,9 @@ func _reset(backend) -> void:
 	backend._lb_needs_refresh = false
 	backend._lb_period_date = ""
 	backend._lb_checked_date = ""
+	backend._life_request = false
 	_gs().pending_claim_key = ""
+	_gs().pending_daily_start = {}
 	_gs().pending_finalize_attempt = ""
 	_gs().pending_finalize_score = 0
 	_gs().pending_finalize_name = ""

@@ -21,10 +21,27 @@ static func should_finalize(mode: String, attempt_id: String) -> bool:
 	return mode == "daily" and attempt_id.strip_edges() != ""
 
 
-# A dropped response or a 5xx may have inserted the claim. Keep the same key
-# and retry. A 4xx, including a missing RPC, did not create a server row.
+# A dropped response, a timeout, a rate limit, or a 5xx may have inserted the
+# claim. An expired token is refused before a new key is safe to mint. Keep
+# the same key and retry. A definite 4xx, including a missing RPC, did not
+# create a server row.
 static func keep_claim_key(http_status: int) -> bool:
-	return http_status == 0 or http_status >= 500
+	return outcome_uncertain(http_status) or http_status == 401 or http_status == 403
+
+
+# Transport loss does not prove the server missed the write.
+static func outcome_uncertain(http_status: int) -> bool:
+	return http_status == 0 or http_status == 408 or http_status == 429 or http_status >= 500
+
+
+static func challenge_day(challenge_id: String) -> String:
+	var parts := challenge_id.split(":")
+	if parts.size() < 2:
+		return ""
+	var day := parts[1].substr(0, 10)
+	if day.length() != 10:
+		return ""
+	return day
 
 
 static func new_idempotency_key() -> String:
@@ -194,7 +211,7 @@ static func start_attempt_uncertain(saw_uncertain: bool, result: Dictionary) -> 
 	if saw_uncertain or bool(result.get("retried_after_transport", false)):
 		return true
 	var status := int(result.get("status", 0))
-	return status == 0 or status >= 500
+	return outcome_uncertain(status)
 
 
 static func recover_lost_start(saw_uncertain: bool, parsed: Dictionary) -> Dictionary:
@@ -609,6 +626,14 @@ static func merge_lives(saved_challenge: String, saved_used: int, status: Dictio
 			out["store"] = true
 		return out
 	if cid != kept_challenge:
+		var incoming_day := challenge_day(cid)
+		var kept_day := challenge_day(kept_challenge)
+		# A late response from an earlier Eastern day must not replace the
+		# newer day's confirmed count or move that day's score.
+		if kept_day != "" and incoming_day != "" and incoming_day < kept_day:
+			out["lives"] = maxi(0, ATTEMPT_LIMIT - kept_used)
+			out["store"] = false
+			return out
 		out["lives"] = lives
 		out["challenge_id"] = cid
 		out["used"] = maxi(0, ATTEMPT_LIMIT - lives)
