@@ -26,6 +26,14 @@ var pending_finalize_attempt: String = ""
 var pending_finalize_score: int = 0
 var pending_finalize_name: String = ""
 var pending_finalizes: Array = []
+var _result_signature := ""
+var _result_upload_started := false
+var _pinned_challenge_date := ""
+var _pinned_challenge_id := ""
+var _pinned_player_id := ""
+var _staged_mission: Dictionary = {}
+var _reward_grants := {}
+var _reward_serial := 0
 var pending_unlimited_score: int = 0
 var pending_unlimited_name: String = ""
 var pending_claim_key: String = ""
@@ -59,7 +67,10 @@ var _profile_store
 var _swim_hold := false
 var _swim_flush_msec := 0
 var save_writes := 0
+var last_save_usec := 0
 const SWIM_SAVE_MSEC := 2500
+# Production uses SWIM_SAVE_MSEC. Tests may shorten this; they must not write from physics.
+var swim_save_msec := SWIM_SAVE_MSEC
 var best_score: int = 0
 var best_rank: int = 100
 var games_played: int = 0
@@ -518,7 +529,7 @@ func _process(_delta: float) -> void:
 	if not _swim_hold or not _save_dirty or _save_batch > 0:
 		return
 	var now := Time.get_ticks_msec()
-	if now - _swim_flush_msec < SWIM_SAVE_MSEC:
+	if now - _swim_flush_msec < swim_save_msec:
 		return
 	_swim_flush_msec = now
 	call_deferred("flush_pending_save")
@@ -801,39 +812,137 @@ func prepare_dive_test(test_seed: int) -> void:
 	}
 
 
-func record_run(score: int, rank: int, alive_at_death: int) -> void:
+func record_run(score: int, rank: int, alive_at_death: int, upload: bool = true) -> void:
 	if practice_daily or DiveTestMode.engaged():
 		return
-	last_score = score
-	last_rank = rank
-	last_alive_at_death = alive_at_death
-	if score > best_score:
-		best_score = score
-	if rank < best_rank:
-		best_rank = rank
-	refresh_boards()
-	var name := visible_player_name()
-	_upsert(daily, name, score)
-	_upsert(weekly, name, score)
-	_upsert(monthly, name, score)
-	if not share_run_synced:
-		pending_first_run = true
-	_save()
+	var signature := "%s|%d|%d|%d" % [_result_token(), score, rank, alive_at_death]
+	if signature != _result_signature:
+		_result_signature = signature
+		_result_upload_started = false
+		last_score = score
+		last_rank = rank
+		last_alive_at_death = alive_at_death
+		if score > best_score:
+			best_score = score
+		if rank < best_rank:
+			best_rank = rank
+		refresh_boards()
+		var name := visible_player_name()
+		_upsert(daily, name, score)
+		_upsert(weekly, name, score)
+		_upsert(monthly, name, score)
+		if not share_run_synced:
+			pending_first_run = true
+		_store_staged_mission()
+		_save()
+		var attempt_id := str(active_challenge.get("attempt_id", "")).strip_edges()
+		if DailyAttemptScript.should_finalize(match_mode, attempt_id):
+			remember_pending_finalize(attempt_id, score, name)
+		elif match_mode == MODE_DAILY:
+			push_warning("[rpc] finalize_daily_attempt status=0 error=no_attempt")
+		elif match_mode == MODE_UNLIMITED and score > 0:
+			remember_pending_unlimited(score, name)
+	elif _save_dirty:
+		_save()
+	if upload:
+		_upload_recorded_run()
+
+
+func _result_token() -> String:
+	var attempt_id := str(active_challenge.get("attempt_id", "")).strip_edges()
+	if attempt_id != "":
+		return "daily:" + attempt_id
+	return "play:%d" % games_played
+
+
+func _upload_recorded_run() -> void:
+	if _result_upload_started or practice_daily or DiveTestMode.engaged():
+		return
+	_result_upload_started = true
 	var backend := get_node_or_null("/root/Backend")
+	if backend == null:
+		return
+	var name := visible_player_name()
 	var attempt_id := str(active_challenge.get("attempt_id", "")).strip_edges()
 	if DailyAttemptScript.should_finalize(match_mode, attempt_id):
-		remember_pending_finalize(attempt_id, score, name)
-		if backend and backend.has_method("finalize_daily_attempt"):
-			backend.finalize_daily_attempt(attempt_id, score, name)
+		if backend.has_method("finalize_daily_attempt"):
+			backend.finalize_daily_attempt(attempt_id, last_score, name)
 		return
-	if match_mode == MODE_DAILY:
-		push_warning("[rpc] finalize_daily_attempt status=0 error=no_attempt")
+	if match_mode != MODE_UNLIMITED or last_score <= 0:
 		return
-	if match_mode != MODE_UNLIMITED or score <= 0:
+	if backend.has_method("submit_unlimited_score"):
+		backend.submit_unlimited_score(last_score, name)
+
+
+func accept_reward_grant(grant_key: String) -> bool:
+	var key := grant_key.strip_edges()
+	if key == "" or _profile_hold or _reward_grants.has(key):
+		return false
+	_reward_grants[key] = true
+	return true
+
+
+func confirm_reward_save() -> bool:
+	if _profile_hold:
+		return false
+	if _save_dirty:
+		_save()
+	return not _profile_hold and not _save_dirty
+
+
+func grant_reward_coins(amount: int, grant_key: String) -> bool:
+	var key := grant_key.strip_edges()
+	if key == "":
+		return false
+	if not _reward_grants.has(key):
+		if not accept_reward_grant(key):
+			return false
+		if amount <= 0:
+			_reward_grants.erase(key)
+			return false
+		add_coins(amount)
+	return confirm_reward_save()
+
+
+func stage_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coins: int, dive: Dictionary) -> void:
+	_staged_mission = {
+		"id": run_id,
+		"pipes": pipes,
+		"seconds": seconds,
+		"coins": gameplay_coins,
+		"dive": dive.duplicate(true),
+	}
+
+
+func _store_staged_mission() -> void:
+	if _staged_mission.is_empty():
 		return
-	remember_pending_unlimited(score, name)
-	if backend and backend.has_method("submit_unlimited_score"):
-		backend.submit_unlimited_score(score, name)
+	var staged: Dictionary = _staged_mission
+	_staged_mission = {}
+	remember_mission_run(
+		str(staged.get("id", "")),
+		int(staged.get("pipes", 0)),
+		int(staged.get("seconds", 0)),
+		int(staged.get("coins", 0)),
+		staged.get("dive", {}),
+		false
+	)
+
+
+func pin_result_identity() -> void:
+	_pinned_challenge_date = str(active_challenge.get("challenge_date", "")).substr(0, 10)
+	_pinned_challenge_id = str(active_challenge.get("challenge_id", "")).strip_edges()
+	_pinned_player_id = player_id.strip_edges()
+
+
+func reward_grant_key() -> String:
+	return mint_reward_grant_key()
+
+
+func mint_reward_grant_key() -> String:
+	_reward_serial += 1
+	var attempt := str(active_challenge.get("attempt_id", "")).strip_edges()
+	return "reward:%s:%s:%d:%d" % [match_mode, attempt, games_played, _reward_serial]
 
 
 func refresh_boards() -> bool:
@@ -1047,8 +1156,10 @@ func _save() -> void:
 		_save_coalesced = true
 		return
 	_save_busy = true
+	var started := Time.get_ticks_usec()
 	var cfg := _build_profile_cfg()
 	var err: Error = _profile_files().commit(SAVE_PATH, cfg, Callable(StoreScript, "profile_verdict"))
+	last_save_usec = Time.get_ticks_usec() - started
 	_save_busy = false
 	if err != OK:
 		_save_dirty = true
@@ -1123,7 +1234,7 @@ func remember_referral_code(code: String) -> bool:
 	return true
 
 
-func remember_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coins: int, dive: Dictionary = {}) -> void:
+func remember_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coins: int, dive: Dictionary = {}, upload: bool = true) -> void:
 	if not DailyMissionsScript.should_report(match_mode, practice_daily):
 		return
 	var entered := int(dive.get("dives_entered", 0))
@@ -1131,10 +1242,13 @@ func remember_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coi
 		push_warning("[missions] run not counted pipes=%d seconds=%d coins=%d" % [pipes, seconds, gameplay_coins])
 		return
 	var queued: Array = DailyMissionsScript.enqueue(pending_mission_runs, run_id, pipes, seconds, gameplay_coins, dive)
-	if queued == pending_mission_runs:
+	if queued != pending_mission_runs:
+		pending_mission_runs = queued
+		_save()
+	elif _save_dirty:
+		_save()
+	if not upload:
 		return
-	pending_mission_runs = queued
-	_save()
 	var backend := get_node_or_null("/root/Backend")
 	if backend and backend.has_method("flush_daily_missions"):
 		backend.flush_daily_missions()
@@ -1402,11 +1516,7 @@ func pending_finalize_entries() -> Array:
 		if id == "" or seen.has(id):
 			continue
 		seen[id] = true
-		out.append({
-			"attempt_id": id,
-			"score": int(row.get("score", 0)),
-			"name": str(row.get("name", "")),
-		})
+		out.append(_finalize_row(id, int(row.get("score", 0)), str(row.get("name", "")), row))
 	var scalar := pending_finalize_attempt.strip_edges()
 	if scalar != "" and not seen.has(scalar):
 		out.append({
@@ -1421,18 +1531,40 @@ func remember_pending_finalize(attempt_id: String, score: int, player_label: Str
 	var id := attempt_id.strip_edges()
 	if id == "":
 		return
+	var previous := {}
 	var kept: Array = []
 	for row in pending_finalizes:
 		if typeof(row) != TYPE_DICTIONARY:
 			continue
 		var existing := str(row.get("attempt_id", "")).strip_edges()
-		if existing == "" or existing == id:
+		if existing == "":
+			continue
+		if existing == id:
+			previous = row
 			continue
 		kept.append(row)
+	var challenge_date := _pinned_challenge_date
+	if challenge_date == "":
+		challenge_date = str(active_challenge.get("challenge_date", "")).substr(0, 10)
+	if challenge_date == "":
+		challenge_date = str(previous.get("challenge_date", "")).substr(0, 10)
+	var challenge_id := _pinned_challenge_id
+	if challenge_id == "":
+		challenge_id = str(active_challenge.get("challenge_id", "")).strip_edges()
+	if challenge_id == "":
+		challenge_id = str(previous.get("challenge_id", "")).strip_edges()
+	var owner := _pinned_player_id
+	if owner == "":
+		owner = player_id.strip_edges()
+	if owner == "":
+		owner = str(previous.get("player_id", "")).strip_edges()
 	kept.append({
 		"attempt_id": id,
 		"score": score,
 		"name": player_label,
+		"challenge_date": challenge_date,
+		"challenge_id": challenge_id,
+		"player_id": owner,
 	})
 	pending_finalizes = kept
 	pending_finalize_attempt = id
@@ -1490,12 +1622,19 @@ func _clean_pending_finalizes(rows: Array) -> Array:
 		if id == "" or seen.has(id):
 			continue
 		seen[id] = true
-		out.append({
-			"attempt_id": id,
-			"score": int(row.get("score", 0)),
-			"name": str(row.get("name", "")),
-		})
+		out.append(_finalize_row(id, int(row.get("score", 0)), str(row.get("name", "")), row))
 	return out
+
+
+func _finalize_row(id: String, score: int, player_label: String, source: Dictionary) -> Dictionary:
+	return {
+		"attempt_id": id,
+		"score": score,
+		"name": player_label,
+		"challenge_date": str(source.get("challenge_date", "")).substr(0, 10),
+		"challenge_id": str(source.get("challenge_id", "")).strip_edges(),
+		"player_id": str(source.get("player_id", "")).strip_edges(),
+	}
 
 
 func has_pending_unlimited() -> bool:

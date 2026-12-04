@@ -158,12 +158,15 @@ var _death_followup_armed := false
 var _death_persist_pending := false
 var _death_persist_rank := 0
 var _death_persist_remaining := 0
+var _death_flush_armed := false
+var _death_flush_usec := 0
 static var _deaths := 0
 static var _reward_binds := 0
 static var _last_exit_nodes := -1
 # True only when this swim beat the saved personal best. Cleared when the next swim starts.
 var _wipe_new_best := false
 var _coin_reward_claimed := false
+var _reward_grant_key := ""
 var _reward_request_active := false
 var _coin_offer_open := false
 var _offer_nudge_token := 0
@@ -1206,6 +1209,8 @@ func _on_player_died() -> void:
 		return
 	if player.alive:
 		return
+	if _death_flush_armed:
+		return
 	var death_usec := Time.get_ticks_usec()
 	_death_mark_usec = death_usec
 	_death_tumble = true
@@ -1237,6 +1242,11 @@ func _on_player_died() -> void:
 		_death_persist_rank = rank
 		_death_persist_remaining = remaining
 		_death_persist_pending = true
+		GameSession.pin_result_identity()
+		# The score is final. Write it on the next idle frame, not in this
+		# physics step and not after the tumble. Ghost and network stay later.
+		_death_flush_armed = true
+		call_deferred("_flush_captured_death")
 	_death_log("scheduled", death_usec)
 	_log_perf()
 	get_tree().create_timer(DEATH_CARD_DELAY).timeout.connect(_after_death.bind(rank, remaining), CONNECT_ONE_SHOT)
@@ -1264,6 +1274,18 @@ func _persist_death_result() -> void:
 		_flush_ghost_write()
 		return
 	get_tree().process_frame.connect(_flush_ghost_write, CONNECT_ONE_SHOT)
+
+
+func _flush_captured_death() -> void:
+	if not _death_persist_pending or not _death_flush_armed:
+		return
+	var started := Time.get_ticks_usec()
+	GameSession.begin_save_batch()
+	if _mission_track:
+		GameSession.stage_mission_run(_mission_run_id, score, int(_mission_seconds), _run_coins, _mission_dive_facts())
+	GameSession.record_run(score, _death_persist_rank, _death_persist_remaining, false)
+	GameSession.end_save_batch()
+	_death_flush_usec = Time.get_ticks_usec() - started
 
 
 func _flush_ghost_write() -> void:
@@ -1596,6 +1618,7 @@ func _show_coin_ad() -> void:
 	_invalidate_reward_session()
 	_coin_offer_open = true
 	_coin_reward_claimed = false
+	_reward_grant_key = ""
 	_reward_request_active = false
 	if _coin_shell == null or not is_instance_valid(_coin_shell):
 		if overlay != null:
@@ -1725,6 +1748,9 @@ func _watch_coin_ad() -> void:
 
 func _finish_coin_ad() -> void:
 	if _coin_reward_claimed:
+		# A repeated callback retries the same grant and cannot add coins again.
+		if _reward_grant_key != "":
+			GameSession.confirm_reward_save()
 		return
 	_offer_nudge_token += 1
 	_coin_reward_claimed = true
@@ -1736,11 +1762,18 @@ func _finish_coin_ad() -> void:
 		_run_coins = 0
 		bonus = 0
 	if bonus > 0:
-		GameSession.add_coins(bonus)
+		if _reward_grant_key == "":
+			_reward_grant_key = GameSession.mint_reward_grant_key()
+		if GameSession.accept_reward_grant(_reward_grant_key):
+			GameSession.add_coins(bonus)
+		var saved: bool = GameSession.confirm_reward_save()
 		_run_coins = 0
 		if hud:
 			hud.set_coins(GameSession.coins)
-		print("[ReefRun ads] bonus granted %d. wallet %d" % [bonus, GameSession.coins])
+		if saved:
+			print("[ReefRun ads] bonus saved %d. wallet %d" % [bonus, GameSession.coins])
+		else:
+			print("[ReefRun ads] bonus pending save %d. wallet %d" % [bonus, GameSession.coins])
 	_show_over(_over_rank, _over_remaining)
 
 
