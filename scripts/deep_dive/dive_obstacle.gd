@@ -61,6 +61,7 @@ const MASK_IDS: PackedStringArray = [
 static var _warm_ids: PackedStringArray = PackedStringArray()
 static var _warm_tries: Dictionary = {}
 static var _warm_started := false
+static var _test_holds: PackedStringArray = PackedStringArray()
 
 
 func _ready() -> void:
@@ -431,6 +432,42 @@ func _pixel_local(spr: Sprite2D, px: float, py: float) -> Vector2:
 	return spr.position + local
 
 
+static func test_hold_mask(id: String) -> void:
+	if not _mask_hooks() or id == "":
+		return
+	if not _test_holds.has(id):
+		_test_holds.append(id)
+
+
+static func test_release_masks() -> void:
+	if not _mask_hooks():
+		return
+	_test_holds = PackedStringArray()
+
+
+static func test_reset_warm() -> void:
+	if not _mask_hooks():
+		return
+	_warm_started = false
+	_warm_ids = PackedStringArray()
+	_warm_tries = {}
+	_test_holds = PackedStringArray()
+
+
+static func test_forget_mask(id: String) -> void:
+	if not _mask_hooks() or id == "":
+		return
+	_masks.erase("res://assets/deep_dive/%s.png" % id)
+
+
+static func _mask_hooks() -> bool:
+	return OS.has_feature("editor") and not OS.has_feature("template")
+
+
+static func _mask_held(id: String) -> bool:
+	return _mask_hooks() and _test_holds.has(id)
+
+
 static func start_mask_warm() -> void:
 	if _warm_started:
 		return
@@ -453,6 +490,10 @@ static func warm_one_mask() -> bool:
 	if _warm_ids.is_empty():
 		return true
 	var id := str(_warm_ids[0])
+	if _mask_held(id):
+		_warm_ids.remove_at(0)
+		_warm_ids.append(id)
+		return false
 	var tex := DiveAssets.tex(id)
 	if tex != null:
 		_mask(tex)

@@ -4,6 +4,8 @@ var textures: Dictionary = {}
 var _boot_ids: PackedStringArray = PackedStringArray()
 var _gameplay_ids: PackedStringArray = PackedStringArray()
 var _gameplay_left: PackedStringArray = PackedStringArray()
+var _deferred_ids: PackedStringArray = PackedStringArray()
+var _deferred_polls := 0
 var _gameplay_started := false
 
 # Files that stay on disk for the art pipeline, but nothing in the game draws them.
@@ -142,16 +144,28 @@ func await_gameplay() -> void:
 	for id in _gameplay_left:
 		_ensure_tex(id)
 	_gameplay_left = PackedStringArray()
-	set_process(false)
+	if _deferred_ids.is_empty():
+		set_process(false)
+
+
+func adopt_deferred(ids: PackedStringArray) -> void:
+	for id in ids:
+		if id == "" or textures.has(id) or _deferred_ids.has(id):
+			continue
+		_deferred_ids.append(id)
+	if not _deferred_ids.is_empty():
+		set_process(true)
 
 
 func _process(_delta: float) -> void:
 	_pump_gameplay(1)
+	_pump_deferred(1)
+	if _gameplay_left.is_empty() and _deferred_ids.is_empty():
+		set_process(false)
 
 
 func _pump_gameplay(budget: int) -> void:
 	if _gameplay_left.is_empty():
-		set_process(false)
 		return
 	var still := PackedStringArray()
 	var taken := 0
@@ -175,8 +189,34 @@ func _pump_gameplay(budget: int) -> void:
 			_:
 				still.append(id)
 	_gameplay_left = still
-	if _gameplay_left.is_empty():
-		set_process(false)
+
+
+func _pump_deferred(budget: int) -> void:
+	if _deferred_ids.is_empty():
+		return
+	_deferred_polls += 1
+	var still := PackedStringArray()
+	var taken := 0
+	for id in _deferred_ids:
+		if taken >= budget:
+			still.append(id)
+			continue
+		var path := sprite_path(id)
+		var status := ResourceLoader.load_threaded_get_status(path)
+		if status == ResourceLoader.THREAD_LOAD_LOADED:
+			var resource := ResourceLoader.load_threaded_get(path)
+			if resource is Texture2D:
+				textures[id] = resource
+			taken += 1
+		elif status == ResourceLoader.THREAD_LOAD_FAILED or status == ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			_ensure_tex(id)
+			taken += 1
+		elif status == ResourceLoader.THREAD_LOAD_IN_PROGRESS and _deferred_polls < 720:
+			still.append(id)
+		elif status != ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			_ensure_tex(id)
+			taken += 1
+	_deferred_ids = still
 
 
 func sprite_path(id: String) -> String:
