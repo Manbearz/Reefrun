@@ -188,6 +188,7 @@ func _test_cancel_and_failure(ads: Node) -> void:
 	session.coins = 0
 	session.add_coins(8)
 	game = _boot()
+	game._reward_reconcile_msec = 0
 	ads.set_mock_outcome(Mock.Outcome.CLOSED_NO_REWARD, false, 0.0)
 	_offer(game, 8)
 	game._coin_ad_watch.pressed.emit()
@@ -294,7 +295,9 @@ func _test_callback_order(ads: Node) -> void:
 		skip.pressed.emit()
 	var left := int(session.coins)
 	ads.reward_earned.emit(leave_session)
-	_check("late_reward_after_leave_ignored", int(session.coins) == left and left == 7 and game._wipe_again != null, "wallet=%d" % int(session.coins))
+	_check("late_reward_after_leave_pays_original", int(session.coins) == 14 and left == 7 and game._wipe_again != null and game._coin_reward_claimed, "wallet=%d" % int(session.coins))
+	ads.reward_earned.emit(leave_session)
+	_check("late_reward_after_leave_once", int(session.coins) == 14)
 	await _drop(game)
 	await process_frame
 
@@ -314,16 +317,16 @@ func _test_old_ad_and_timeout(ads: Node) -> void:
 	_offer(second, 8)
 	var before_yes := int(session.coins)
 	ads.reward_earned.emit(old_session)
-	_check("old_reward_before_yes_pays_nothing", int(session.coins) == before_yes and before_yes == 5 and second._coin_offer_open, "wallet=%d" % int(session.coins))
+	_check("old_reward_before_yes_pays_original", int(session.coins) == 10 and before_yes == 5 and second._coin_offer_open and second._run_coins == 8 and not second._coin_reward_claimed, "wallet=%d" % int(session.coins))
 	second._coin_ad_watch.pressed.emit()
 	var current_session: int = second._reward_session
 	_check("new_yes_has_new_session", current_session > 0 and current_session != old_session, "old=%d current=%d" % [old_session, current_session])
 	ads.reward_earned.emit(old_session)
-	_check("old_reward_after_new_yes_pays_nothing", int(session.coins) == 5 and second._run_coins == 8, "wallet=%d" % int(session.coins))
+	_check("old_reward_after_new_yes_pays_nothing", int(session.coins) == 10 and second._run_coins == 8, "wallet=%d" % int(session.coins))
 	ads.reward_earned.emit(current_session)
-	_check("current_session_pays_once", int(session.coins) == 13 and second._coin_reward_claimed and second._wipe_again != null, "wallet=%d" % int(session.coins))
+	_check("current_session_pays_once", int(session.coins) == 18 and second._coin_reward_claimed and second._wipe_again != null, "wallet=%d" % int(session.coins))
 	ads.reward_earned.emit(current_session)
-	_check("current_session_duplicate_ignored", int(session.coins) == 13)
+	_check("current_session_duplicate_ignored", int(session.coins) == 18)
 	await _drop(second)
 	session.coins = 0
 	session.add_coins(6)
@@ -378,10 +381,12 @@ func _test_old_ad_and_timeout(ads: Node) -> void:
 	_offer(crossed, 4)
 	await create_timer(0.35).timeout
 	_check("old_watchdog_ignores_new_offer", crossed._coin_offer_open and crossed.overlay.visible and crossed._reward_session == 0 and int(session.coins) == 4 and _note(crossed) == "", _note(crossed))
+	var shows_before_second: int = ads.mock_show_count()
 	crossed._coin_ad_watch.pressed.emit()
 	var crossed_new: int = crossed._reward_session
+	_check("new_show_waits_for_old_session", ads.mock_show_count() == shows_before_second and crossed_new == 0 and crossed._coin_offer_open)
 	ads.reward_earned.emit(crossed_old)
-	_check("old_timeout_reward_misses_new_show", int(session.coins) == 4 and crossed_new != crossed_old and crossed._coin_offer_open)
+	_check("old_timeout_reward_pays_original", int(session.coins) == 8 and crossed._run_coins == 4 and crossed._coin_offer_open and not crossed._coin_reward_claimed, "wallet=%d" % int(session.coins))
 	await _drop(crossed)
 	session.coins = 0
 	session._save()

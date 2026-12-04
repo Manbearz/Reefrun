@@ -46,6 +46,8 @@ const ANDROID_LOAD_ERROR_DOMAIN := "com.google.android.gms.ads"
 # of that same session is ignored. Entries are not cleared when a new show
 # starts, so a late callback cannot be counted as the new show's reward.
 var _rewarded_sessions := {}
+var _closed_sessions := {}
+var _retained_session := 0
 
 
 func _ready() -> void:
@@ -747,9 +749,18 @@ func _on_user_earned_reward(item: RewardedItem, session_id: int) -> void:
 	_emit_reward(session_id)
 
 
+# Retain the RewardedAd. Its uid filter is the only native attribution, and
+# destroying it on dismiss would drop an earned callback that arrives later.
 func _on_ad_dismissed(session_id: int) -> void:
-	_log("rewarded ad dismissed. session=%d earned=%s" % [session_id, _rewarded_sessions.has(session_id)])
-	_release_ad()
+	if session_id > 0 and _closed_sessions.has(session_id):
+		return
+	if session_id > 0:
+		_closed_sessions[session_id] = true
+	_showing = false
+	if _rewarded_sessions.has(session_id):
+		release_reward_session(session_id)
+	else:
+		_retained_session = session_id
 	_emit_closed(session_id)
 	_load_rewarded()
 
@@ -763,6 +774,17 @@ func _on_ad_failed_to_show(error, session_id: int) -> void:
 	_release_ad()
 	_emit_failed(message, session_id)
 	_load_rewarded()
+
+
+func release_reward_session(session_id: int) -> void:
+	if _retained_session != 0 and session_id != 0 and session_id != _retained_session:
+		return
+	_retained_session = 0
+	if _presented_ad != null:
+		_presented_ad.destroy()
+		_presented_ad = null
+	_fullscreen = null
+	_reward_listener = null
 
 
 func _release_ad() -> void:

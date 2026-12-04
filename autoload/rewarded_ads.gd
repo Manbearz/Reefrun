@@ -37,6 +37,12 @@ func _ready() -> void:
 	_provider.ad_closed.connect(func(session_id: int): ad_closed.emit(session_id))
 	_provider.ad_failed.connect(func(reason: String, session_id: int): ad_failed.emit(reason, session_id))
 	_provider.ad_unavailable.connect(func(session_id: int): ad_unavailable.emit(session_id))
+	# The autoload outlives the results scene. A later earned callback still
+	# reaches this handler after the game node is freed.
+	reward_earned.connect(_apply_pending_reward)
+	ad_closed.connect(_note_pending_closed)
+	ad_failed.connect(_note_pending_failed)
+	ad_unavailable.connect(_note_pending_unavailable)
 	if _provider.has_signal("privacy_options_changed"):
 		_provider.privacy_options_changed.connect(func(required: bool): privacy_options_changed.emit(required))
 	if _provider.has_signal("availability_changed"):
@@ -164,6 +170,262 @@ func simulator_button(action: String) -> BaseButton:
 	if _provider == null or _provider.get_script() != MockScript:
 		return null
 	return _provider.simulator_button(action)
+
+
+# Memory only. A process kill drops an unpaid snapshot. Nothing here is written
+# until a real earned callback passes accept_reward_grant and add_coins.
+var _pending_session := 0
+var _pending_bonus := 0
+var _pending_key := ""
+var _pending_player := ""
+var _pending_applied := false
+var _pending_saved := false
+var _pending_reconcile_msec := 15000
+var _pending_show_timeout := 45.0
+var _pending_hard_cap := 180.0
+var _pending_watch_msec := 0
+var _pending_armed := false
+var _pending_left_msec := 0
+var _pending_mark_msec := 0
+var _pending_timer_token := 0
+var _pending_clock_paused := false
+var _last_reward_session := 0
+var _last_reward_ok := false
+
+
+func testing_release_pending() -> void:
+	# Editor runs only. Exported gameplay cannot clear an unpaid reward this way.
+	if not OS.has_feature("editor") or OS.has_feature("template"):
+		return
+	_drop_pending(0)
+
+
+func blocks_new_show() -> bool:
+	if is_show_active():
+		return true
+	return _pending_payable()
+
+
+func open_pending(session_id: int, bonus: int, player_id: String, grant_key: String, reconcile_msec: int, show_timeout: float, hard_cap: float) -> bool:
+	if session_id <= 0 or blocks_new_show():
+		return false
+	_pending_timer_token += 1
+	_pending_session = session_id
+	_pending_bonus = maxi(bonus, 0)
+	_pending_key = grant_key
+	_pending_player = player_id.strip_edges()
+	_pending_applied = false
+	_pending_saved = false
+	_pending_reconcile_msec = maxi(reconcile_msec, 0)
+	_pending_show_timeout = maxf(show_timeout, 0.0)
+	_pending_hard_cap = maxf(hard_cap, 0.0)
+	_pending_watch_msec = Time.get_ticks_msec()
+	_pending_armed = false
+	_pending_left_msec = 0
+	_pending_mark_msec = 0
+	_schedule_pending_watchdog(session_id)
+	return true
+
+
+func pending_matches(session_id: int) -> bool:
+	return session_id > 0 and session_id == _pending_session and _pending_payable()
+
+
+func last_reward_applied(session_id: int) -> bool:
+	return _last_reward_ok and session_id == _last_reward_session
+
+
+func arm_pending(session_id: int, reconcile_msec: int, _force: bool) -> void:
+	if session_id <= 0 or session_id != _pending_session or _pending_applied or _pending_armed:
+		return
+	# A visible native ad still owns this session. The 15s window starts after
+	# it dismisses. Skip cannot dismiss the ad or start that window early.
+	if is_show_active():
+		return
+	var window := reconcile_msec if reconcile_msec >= 0 else _pending_reconcile_msec
+	if window <= 0:
+		_expire_pending(session_id, _pending_timer_token)
+		return
+	_pending_reconcile_msec = window
+	_pending_left_msec = window
+	_pending_mark_msec = Time.get_ticks_msec()
+	_pending_armed = true
+	_schedule_pending_reconcile(session_id)
+
+
+func pause_reward_clock() -> void:
+	if _pending_clock_paused:
+		return
+	_settle_pending_clock()
+	_pending_clock_paused = true
+	_pending_timer_token += 1
+
+
+func resume_reward_clock() -> void:
+	if not _pending_clock_paused:
+		return
+	_pending_clock_paused = false
+	if _pending_armed and _pending_session > 0 and not _pending_applied:
+		_pending_mark_msec = Time.get_ticks_msec()
+		_schedule_pending_reconcile(_pending_session)
+	elif _pending_session > 0 and not _pending_applied and not _pending_armed:
+		_schedule_pending_watchdog(_pending_session)
+
+
+func _notification(what: int) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		pause_reward_clock()
+	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		resume_reward_clock()
+
+
+func _pending_payable() -> bool:
+	if _pending_session <= 0 or _pending_applied:
+		return false
+	if not _pending_armed:
+		return true
+	_settle_pending_clock()
+	return _pending_left_msec > 0
+
+
+func _apply_pending_reward(session_id: int) -> void:
+	_last_reward_session = session_id
+	_last_reward_ok = false
+	if session_id <= 0 or session_id != _pending_session:
+		return
+	if _pending_applied:
+		if _pending_key != "":
+			GameSession.confirm_reward_save()
+		return
+	if not _pending_payable():
+		return
+	if _pending_player != "" and GameSession.player_id.strip_edges() != _pending_player:
+		return
+	_pending_applied = true
+	_last_reward_ok = true
+	_pending_timer_token += 1
+	var bonus := _pending_bonus
+	var key := _pending_key
+	if GameSession.practice_daily or GameSession.profile_save_blocked():
+		bonus = 0
+	if bonus > 0 and key != "":
+		if GameSession.accept_reward_grant(key):
+			GameSession.add_coins(bonus)
+		_pending_saved = GameSession.confirm_reward_save()
+		if _pending_saved:
+			print("[ReefRun ads] bonus saved %d. wallet %d" % [bonus, GameSession.coins])
+		else:
+			print("[ReefRun ads] bonus pending save %d. wallet %d" % [bonus, GameSession.coins])
+	else:
+		_pending_saved = false
+	if not is_show_active():
+		_release_pending_native(session_id)
+
+
+func _note_pending_closed(session_id: int) -> void:
+	if session_id != _pending_session:
+		return
+	if _pending_applied:
+		_release_pending_native(session_id)
+		return
+	# Dismissal is not a grant. The earned callback can still arrive.
+	arm_pending(session_id, _pending_reconcile_msec, false)
+
+
+func _note_pending_failed(_reason: String, session_id: int) -> void:
+	_drop_pending(session_id)
+
+
+func _note_pending_unavailable(session_id: int) -> void:
+	_drop_pending(session_id)
+
+
+func _drop_pending(session_id: int) -> void:
+	if session_id != 0 and session_id != _pending_session:
+		return
+	if _pending_applied:
+		return
+	var closing := _pending_session
+	_pending_timer_token += 1
+	_pending_session = 0
+	_pending_bonus = 0
+	_pending_armed = false
+	_pending_left_msec = 0
+	_release_pending_native(closing)
+
+
+func _schedule_pending_watchdog(session_id: int) -> void:
+	if session_id != _pending_session or _pending_applied:
+		return
+	_pending_timer_token += 1
+	var token := _pending_timer_token
+	var wait := maxf(_pending_show_timeout, 0.05)
+	var timer := get_tree().create_timer(wait, true)
+	timer.timeout.connect(_on_pending_watchdog.bind(session_id, token), CONNECT_ONE_SHOT)
+
+
+func _on_pending_watchdog(session_id: int, token: int) -> void:
+	if token != _pending_timer_token or session_id != _pending_session or _pending_applied:
+		return
+	if _pending_clock_paused:
+		return
+	var elapsed := 0.0
+	if _pending_watch_msec > 0:
+		elapsed = float(Time.get_ticks_msec() - _pending_watch_msec) / 1000.0
+	if is_show_active() and elapsed < _pending_hard_cap:
+		_schedule_pending_watchdog(session_id)
+		return
+	if is_show_active():
+		# The native ad is still up. Do not grant, dismiss, or replace it.
+		return
+	arm_pending(session_id, _pending_reconcile_msec, false)
+
+
+func _schedule_pending_reconcile(session_id: int) -> void:
+	_pending_timer_token += 1
+	var token := _pending_timer_token
+	var wait := maxf(float(_pending_left_msec) / 1000.0, 0.05)
+	var timer := get_tree().create_timer(wait, true)
+	timer.timeout.connect(_on_pending_reconcile.bind(session_id, token), CONNECT_ONE_SHOT)
+
+
+func _on_pending_reconcile(session_id: int, token: int) -> void:
+	if token != _pending_timer_token or session_id != _pending_session or _pending_applied:
+		return
+	if _pending_clock_paused:
+		return
+	_settle_pending_clock()
+	if _pending_left_msec > 0:
+		_schedule_pending_reconcile(session_id)
+		return
+	_expire_pending(session_id, token)
+
+
+func _settle_pending_clock() -> void:
+	if not _pending_armed or _pending_clock_paused:
+		return
+	var now := Time.get_ticks_msec()
+	var elapsed := maxi(now - _pending_mark_msec, 0)
+	_pending_mark_msec = now
+	_pending_left_msec = maxi(_pending_left_msec - elapsed, 0)
+
+
+func _expire_pending(session_id: int, token: int) -> void:
+	if token != _pending_timer_token or session_id != _pending_session or _pending_applied:
+		return
+	_pending_timer_token += 1
+	_pending_session = 0
+	_pending_bonus = 0
+	_pending_armed = false
+	_pending_left_msec = 0
+	_release_pending_native(session_id)
+
+
+func _release_pending_native(session_id: int) -> void:
+	if _provider != null and _provider.has_method("release_reward_session"):
+		_provider.release_reward_session(session_id)
 
 
 func _make_provider() -> RewardedAdProvider:

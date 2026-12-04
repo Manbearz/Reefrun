@@ -28,10 +28,18 @@ The rewarded-ad coin bonus is added on the device by `GameSession.add_coins`. It
 
 ## Rewarded ad
 
-1. On an Unlimited run, collect at least one coin and die while a rewarded ad is available.
-2. Watch the ad to completion. The device wallet should increase by the coins collected on that run, once. That is the double: the run already awarded its coins, and the completed ad awards the same amount again.
-3. Close the ad early, or fail the ad. The extra amount should not be added. Coins already collected during the swim stay.
-4. Do not treat the ad bonus as a Daily Mission claim. It should not change `mission_reward_coins`.
+The SDK earned callback is the authority. Airplane mode, a dropped connection, or leaving the results screen does not by itself decide the bonus. An updated coin total on screen shows the in-memory wallet only. It does not prove the bonus was written to the save.
+
+1. On an Unlimited run, collect at least one coin and die while a rewarded ad is available. Note the coin total before Yes.
+2. Interrupted before a reward. Close the ad before the SDK reports that the reward was earned, or lose connectivity before that callback. The bonus should not be added. Coins already collected during the swim stay.
+3. Earned before connectivity is lost. Let the video finish and confirm the SDK earned callback. Then turn on airplane mode. The original run's bonus should be added once. A later retry of the same offer should not add it again.
+4. In memory, not yet durable. If the total on screen increases but the app is killed before the save finishes, relaunch and check the total. A total that returns to the pre-bonus amount was not durably saved. The log line `bonus pending save` means the same thing.
+5. Durably saved. After `bonus saved`, force-quit and relaunch. The total should still include that one bonus. A second copy of the same callback should not increase it.
+6. Leave and come back. After the ad leaves, return to the menu or start another Unlimited run within 15 seconds of foreground time. A late earned callback should add the original run's coins, not the newer run's coins. Yes on the newer offer stays unavailable until that session is paid, fails, or those 15 foreground seconds end. Unlimited swimming and the menu stay available during that wait. They stay blocked only while the native ad is actually on screen.
+7. Background. Send the app to the background during the 15-second wait. That time should not be consumed. Resume and the same callback should still pay inside the remaining foreground time.
+8. No callback at all. Force-quit during the ad, before the earned callback. Relaunch. The bonus should not appear. There is no automatic makeup grant.
+9. Do not treat the ad bonus as a Daily Mission claim. It should not change `mission_reward_coins`.
+10. On a registered test device, the production iOS unit should still show Google's test-ad label.
 
 ## After the session
 

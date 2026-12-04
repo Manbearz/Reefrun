@@ -183,6 +183,18 @@ var _reward_watch_msec := 0
 # point where the player can leave a show that never calls back.
 var _reward_show_timeout := 45.0
 var _reward_hard_cap := 180.0
+# After the ad leaves the screen, a late earned callback can still belong to
+# this offer. Foreground time only: a suspension does not consume the window.
+var _reward_reconcile_msec := 15000
+var _reconcile_session := 0
+var _reconcile_bonus := 0
+var _reconcile_key := ""
+var _reconcile_player := ""
+var _reconcile_until_msec := 0
+var _reconcile_left_msec := 0
+var _reconcile_mark_msec := 0
+var _reconcile_token := 0
+var _reconcile_timer_token := 0
 var _coin_ad_watch: Button
 var _coin_ad_note: SpriteTextScript
 var _eat_emulated_mouse := false
@@ -465,6 +477,7 @@ func _reward_showing() -> bool:
 func _on_app_inactive() -> void:
 	if _app_inactive:
 		return
+	_pause_reward_reconcile()
 	_app_inactive = true
 	# The resume tap is for the pause button, not another flap.
 	_suppress_flap_frames = 3
@@ -487,6 +500,7 @@ func _on_app_active() -> void:
 	if not _app_inactive:
 		return
 	_app_inactive = false
+	_resume_reward_reconcile()
 	_suppress_flap_frames = 3
 	var sfx := get_node_or_null("/root/Sfx")
 	if sfx and sfx.has_method("set_suspended"):
@@ -495,6 +509,8 @@ func _on_app_active() -> void:
 
 func _input(event: InputEvent) -> void:
 	if _dive_test_input(event):
+		return
+	if RewardedAds.is_show_active():
 		return
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
 		if _route_dive_pointer(event):
@@ -872,6 +888,8 @@ func _tick_countdown(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if RewardedAds.is_show_active():
+		return
 	if paused:
 		return
 	var scrolled := false
@@ -1616,6 +1634,7 @@ func _show_coin_ad() -> void:
 	RewardedAds.mark_timing("offer_requested")
 	finished = true
 	_invalidate_reward_session()
+	_clear_reward_reconcile()
 	_coin_offer_open = true
 	_coin_reward_claimed = false
 	_reward_grant_key = ""
@@ -1722,7 +1741,7 @@ func _watch_coin_ad() -> void:
 	if GameSession.profile_save_blocked():
 		_set_coin_ad_note("SAVE NOT READ")
 		return
-	if _reward_request_active or _coin_reward_claimed or RewardedAds.is_show_active():
+	if _reward_request_active or _coin_reward_claimed or RewardedAds.blocks_new_show():
 		return
 	if not _coin_offer_open:
 		return
@@ -1739,7 +1758,9 @@ func _watch_coin_ad() -> void:
 	# Store the id before show so a callback that returns immediately still
 	# belongs to this offer, not to whatever show happens next.
 	var session_id := RewardedAds.begin_show_session()
-	_reward_session = session_id
+	if not _open_reward_offer(session_id):
+		_reward_request_active = false
+		return
 	if overlay:
 		overlay.visible = false
 	_arm_reward_watchdog(session_id)
@@ -1756,6 +1777,9 @@ func _finish_coin_ad() -> void:
 	_coin_reward_claimed = true
 	_reward_request_active = false
 	_coin_offer_open = false
+	if _reconcile_bonus > 0:
+		_run_coins = _reconcile_bonus
+	_clear_reward_reconcile()
 	_invalidate_reward_session()
 	var bonus := _run_coins
 	if GameSession.practice_daily or GameSession.profile_save_blocked():
@@ -1781,6 +1805,9 @@ func _abandon_coin_offer() -> void:
 	_offer_nudge_token += 1
 	_coin_offer_open = false
 	_reward_request_active = false
+	# Skip leaves the results screen immediately. The original offer stays
+	# payable only until the reconciliation window ends.
+	_arm_reconcile_window(true)
 	_invalidate_reward_session()
 	_run_coins = 0
 	_show_over(_over_rank, _over_remaining)
@@ -1885,6 +1912,7 @@ func _on_reward_watchdog(session_id: int, token: int) -> void:
 		_set_coin_ad_note("Ad still playing")
 		return
 	_cancel_reward_watchdog()
+	_arm_reconcile_window()
 	_restore_coin_ad("Ad timed out")
 
 
@@ -1892,21 +1920,166 @@ func _reward_session_matches(session_id: int) -> bool:
 	return session_id > 0 and session_id == _reward_session
 
 
-func _on_rewarded_ad_earned(session_id: int) -> void:
-	if not _reward_session_matches(session_id):
+func _open_reward_offer(session_id: int) -> bool:
+	# The autoload keeps this snapshot after the results scene is gone.
+	# A still-unresolved offer refuses the new show instead of being replaced.
+	if RewardedAds.blocks_new_show():
+		return false
+	_clear_reward_reconcile()
+	_reward_grant_key = ""
+	_reward_session = session_id
+	_reconcile_session = session_id
+	_reconcile_bonus = maxi(_run_coins, 0)
+	_reconcile_player = GameSession.player_id.strip_edges()
+	_reward_grant_key = GameSession.mint_reward_grant_key()
+	_reconcile_key = _reward_grant_key
+	_reconcile_until_msec = 0
+	return RewardedAds.open_pending(session_id, _reconcile_bonus, _reconcile_player, _reward_grant_key, _reward_reconcile_msec, _reward_show_timeout, _reward_hard_cap)
+
+
+func _clear_reward_reconcile() -> void:
+	_reconcile_token += 1
+	_reconcile_timer_token += 1
+	_reconcile_session = 0
+	_reconcile_bonus = 0
+	_reconcile_key = ""
+	_reconcile_player = ""
+	_reconcile_until_msec = 0
+	_reconcile_left_msec = 0
+	_reconcile_mark_msec = 0
+
+
+func _reward_identity_matches() -> bool:
+	# An empty snapshot means this offer had no established account yet.
+	# A different non-empty id is another player and cannot take the bonus.
+	if _reconcile_player == "":
+		return true
+	return GameSession.player_id.strip_edges() == _reconcile_player
+
+
+func _reconcile_current(session_id: int) -> bool:
+	return session_id == _reconcile_session and RewardedAds.pending_matches(session_id)
+
+
+func _arm_reconcile_window(force := false) -> void:
+	if _reconcile_session <= 0 or _coin_reward_claimed:
 		return
-	if not _coin_offer_open or _coin_reward_claimed:
+	# Closing the offer does not dismiss a native ad that is still on screen.
+	if not force and RewardedAds.is_show_active():
+		return
+	RewardedAds.arm_pending(_reconcile_session, _reward_reconcile_msec, force)
+	_reconcile_until_msec = Time.get_ticks_msec()
+
+
+func _schedule_reconcile_timer() -> void:
+	_reconcile_timer_token += 1
+	var token := _reconcile_timer_token
+	var session_id := _reconcile_session
+	var wait := maxf(float(_reconcile_left_msec) / 1000.0, 0.05)
+	var timer := get_tree().create_timer(wait, true)
+	timer.timeout.connect(_on_reconcile_timer.bind(session_id, token), CONNECT_ONE_SHOT)
+
+
+func _on_reconcile_timer(session_id: int, token: int) -> void:
+	if token != _reconcile_timer_token or session_id != _reconcile_session or _coin_reward_claimed:
+		return
+	if _app_inactive:
+		return
+	_settle_reconcile_clock()
+	if _reconcile_left_msec > 0:
+		_schedule_reconcile_timer()
+		return
+	_expire_reward_reconcile(session_id, _reconcile_token)
+
+
+func _settle_reconcile_clock() -> void:
+	if _reconcile_until_msec <= 0 or _app_inactive:
+		return
+	var now := Time.get_ticks_msec()
+	var elapsed := maxi(now - _reconcile_mark_msec, 0)
+	_reconcile_mark_msec = now
+	_reconcile_left_msec = maxi(_reconcile_left_msec - elapsed, 0)
+
+
+func _pause_reward_reconcile() -> void:
+	RewardedAds.pause_reward_clock()
+	_reconcile_timer_token += 1
+
+
+func _resume_reward_reconcile() -> void:
+	RewardedAds.resume_reward_clock()
+
+
+func _expire_reward_reconcile(session_id: int, token: int) -> void:
+	if token != _reconcile_token or session_id != _reconcile_session or _coin_reward_claimed:
+		return
+	if _reward_session == session_id:
+		_reward_session = 0
+	_reconcile_session = 0
+	_reconcile_bonus = 0
+	_reconcile_until_msec = 0
+	_reconcile_left_msec = 0
+	_reconcile_mark_msec = 0
+
+
+func _finish_reconciled_reward() -> void:
+	if _coin_reward_claimed:
+		if _reward_grant_key != "":
+			GameSession.confirm_reward_save()
+		return
+	_offer_nudge_token += 1
+	_coin_reward_claimed = true
+	_reward_request_active = false
+	_coin_offer_open = false
+	var bonus := _reconcile_bonus
+	var key := _reconcile_key
+	_clear_reward_reconcile()
+	_invalidate_reward_session()
+	if GameSession.practice_daily or GameSession.profile_save_blocked():
+		bonus = 0
+	if bonus > 0 and key != "":
+		_reward_grant_key = key
+		if GameSession.accept_reward_grant(key):
+			GameSession.add_coins(bonus)
+		var saved: bool = GameSession.confirm_reward_save()
+		_run_coins = 0
+		if hud:
+			hud.set_coins(GameSession.coins)
+		if saved:
+			print("[ReefRun ads] bonus saved %d. wallet %d" % [bonus, GameSession.coins])
+		else:
+			print("[ReefRun ads] bonus pending save %d. wallet %d" % [bonus, GameSession.coins])
+	else:
+		_run_coins = 0
+	if _wipe_again == null:
+		_show_over(_over_rank, _over_remaining)
+
+
+func _on_rewarded_ad_earned(session_id: int) -> void:
+	if session_id != _reward_session and session_id != _reconcile_session:
+		if hud:
+			hud.set_coins(GameSession.coins)
+		return
+	if _coin_reward_claimed:
+		if _reward_grant_key != "":
+			GameSession.confirm_reward_save()
+		return
+	if not RewardedAds.last_reward_applied(session_id):
 		return
 	_cancel_reward_watchdog()
-	_finish_coin_ad()
+	if _reward_session_matches(session_id) and _coin_offer_open:
+		_finish_coin_ad()
+		return
+	_finish_reconciled_reward()
 
 
 func _on_rewarded_ad_closed(session_id: int) -> void:
-	if not _reward_session_matches(session_id):
+	if not _reward_session_matches(session_id) and session_id != _reconcile_session:
 		return
 	if _coin_reward_claimed or not _coin_offer_open:
 		return
 	_cancel_reward_watchdog()
+	_arm_reconcile_window()
 	_restore_coin_ad("")
 
 
@@ -1915,15 +2088,17 @@ func _on_rewarded_ad_failed(_reason: String, session_id: int) -> void:
 		return
 	if _coin_reward_claimed:
 		return
+	_clear_reward_reconcile()
 	_invalidate_reward_session()
 	_restore_coin_ad("No ad available")
 
 
 func _on_rewarded_ad_unavailable(session_id: int = 0) -> void:
-	if session_id != 0 and not _reward_session_matches(session_id):
+	if session_id != 0 and not _reward_session_matches(session_id) and session_id != _reconcile_session:
 		return
 	if _coin_reward_claimed:
 		return
+	_clear_reward_reconcile()
 	_invalidate_reward_session()
 	_restore_coin_ad("No ad available")
 
