@@ -3,11 +3,16 @@ extends RefCounted
 const GhostRunScript := preload("res://scripts/ghost_run.gd")
 const DIR := "user://ghost_runs"
 
+# Test seam. Production leaves this empty.
+# torn: a partial temp file must not replace the live replay.
+# replace: a valid temp file fails to become the live file.
+static var fault := ""
+
 
 func get_runs(course_seed: int) -> Array:
 	var out: Array = []
-	var cfg := ConfigFile.new()
-	if cfg.load(_path(course_seed)) != OK:
+	var cfg := _readable_cfg(course_seed)
+	if cfg == null:
 		return out
 	var count := int(cfg.get_value("meta", "count", 0))
 	for i in count:
@@ -24,17 +29,18 @@ func save_run(run) -> void:
 	if run == null or not run.is_valid():
 		return
 	_ensure_dir()
-	var path := _path(run.course_seed)
-	var cfg := ConfigFile.new()
-	cfg.load(path)
+	var seed := int(run.course_seed)
+	var cfg := _readable_cfg(seed)
+	if cfg == null:
+		cfg = ConfigFile.new()
 	var count := int(cfg.get_value("meta", "count", 0))
 	if count >= RR.GHOST_COUNT:
 		_compact_oldest(cfg, count)
 		count = int(cfg.get_value("meta", "count", 0))
 	_write_run(cfg, "run_%d" % count, run)
 	cfg.set_value("meta", "count", count + 1)
-	cfg.set_value("meta", "course_seed", run.course_seed)
-	cfg.save(path)
+	cfg.set_value("meta", "course_seed", seed)
+	_commit_cfg(seed, cfg)
 
 
 func _read_run(cfg: ConfigFile, sec: String):
@@ -94,6 +100,69 @@ func _compact_oldest(cfg: ConfigFile, count: int) -> void:
 	for i in kept.size():
 		_write_run(cfg, "run_%d" % i, kept[i])
 	cfg.set_value("meta", "count", kept.size())
+
+
+func _readable_cfg(course_seed: int) -> ConfigFile:
+	var live := _load_cfg(_path(course_seed))
+	if _usable_cfg(live):
+		return live
+	var backup := _load_cfg(_path(course_seed) + ".bak")
+	if _usable_cfg(backup):
+		return backup
+	return null
+
+
+func _usable_cfg(cfg: ConfigFile) -> bool:
+	return cfg != null and cfg.has_section("meta") and cfg.has_section_key("meta", "count")
+
+
+func _load_cfg(path: String) -> ConfigFile:
+	if not FileAccess.file_exists(path):
+		return null
+	var cfg := ConfigFile.new()
+	if cfg.load(path) != OK:
+		return null
+	return cfg
+
+
+func _commit_cfg(course_seed: int, cfg: ConfigFile) -> void:
+	var live := _path(course_seed)
+	var temp := live + ".tmp"
+	var backup := live + ".bak"
+	var name := "%d.cfg" % course_seed
+	if fault == "torn":
+		var torn := FileAccess.open(temp, FileAccess.WRITE)
+		if torn != null:
+			torn.store_string("truncated")
+			torn.close()
+		_remove_rel(name + ".tmp")
+		return
+	if cfg.save(temp) != OK or _load_cfg(temp) == null:
+		_remove_rel(name + ".tmp")
+		return
+	if fault == "replace":
+		_remove_rel(name + ".tmp")
+		return
+	var dir := DirAccess.open(DIR)
+	if dir == null:
+		_remove_rel(name + ".tmp")
+		return
+	if FileAccess.file_exists(live):
+		dir.remove(name + ".bak")
+		if dir.rename(name, name + ".bak") != OK:
+			_remove_rel(name + ".tmp")
+			return
+	if dir.rename(name + ".tmp", name) != OK:
+		if FileAccess.file_exists(backup):
+			dir.rename(name + ".bak", name)
+		_remove_rel(name + ".tmp")
+		return
+
+
+func _remove_rel(file_name: String) -> void:
+	var dir := DirAccess.open(DIR)
+	if dir != null:
+		dir.remove(file_name)
 
 
 func _ensure_dir() -> void:

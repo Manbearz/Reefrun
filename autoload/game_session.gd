@@ -46,6 +46,9 @@ var pending_first_run: bool = false
 var share_run_synced: bool = false
 var applied_share_reward_coins: int = 0
 var pending_mission_runs: Array = []
+var pending_mission_hold: Array = []
+var mission_runs_refused: int = 0
+var pending_ghost_uploads: Array = []
 var applied_mission_reward_coins: int = 0
 var mission_board: Dictionary = {}
 var referral_code: String = ""
@@ -1122,6 +1125,9 @@ func _load() -> void:
 	referral_code = ReferralRulesScript.normalize_code(str(cfg.get_value("share", "code", "")))
 	share_reward_qualified = int(cfg.get_value("share", "qualified", 0))
 	pending_mission_runs = _decode_json_array(str(cfg.get_value("missions", "pending", "[]")))
+	pending_mission_hold = _decode_json_array(str(cfg.get_value("missions", "hold", "[]")))
+	mission_runs_refused = int(cfg.get_value("missions", "refused", 0))
+	pending_ghost_uploads = _decode_json_array(str(cfg.get_value("ghosts", "pending", "[]")))
 	applied_mission_reward_coins = int(cfg.get_value("missions", "applied", 0))
 	mission_board = _decode_json_dict(str(cfg.get_value("missions", "board", "{}")))
 	if int(mission_board.get("server_now", 0)) > 0:
@@ -1218,6 +1224,9 @@ func _build_profile_cfg() -> ConfigFile:
 	cfg.set_value("share", "code", referral_code)
 	cfg.set_value("share", "qualified", share_reward_qualified)
 	cfg.set_value("missions", "pending", JSON.stringify(pending_mission_runs))
+	cfg.set_value("missions", "hold", JSON.stringify(pending_mission_hold))
+	cfg.set_value("missions", "refused", mission_runs_refused)
+	cfg.set_value("ghosts", "pending", JSON.stringify(pending_ghost_uploads))
 	cfg.set_value("missions", "applied", applied_mission_reward_coins)
 	cfg.set_value("missions", "board", JSON.stringify(mission_board))
 	cfg.set_value("meta", "schema", StoreScript.SCHEMA_VERSION)
@@ -1241,10 +1250,21 @@ func remember_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coi
 	if not DailyMissionsScript.valid_run_id(run_id) or not DailyMissionsScript.accept_run(pipes, seconds, gameplay_coins, entered) or not DailyMissionsScript.accept_dive(pipes, dive):
 		push_warning("[missions] run not counted pipes=%d seconds=%d coins=%d" % [pipes, seconds, gameplay_coins])
 		return
-	var queued: Array = DailyMissionsScript.enqueue(pending_mission_runs, run_id, pipes, seconds, gameplay_coins, dive)
+	var owner := _owner_for_new_pending()
+	var mission_date := DailyChallengeScript.challenge_date_from_unix(int(Time.get_unix_time_from_system()))
+	var queued: Array = DailyMissionsScript.enqueue(pending_mission_runs, run_id, pipes, seconds, gameplay_coins, dive, owner, mission_date)
 	if queued != pending_mission_runs:
 		pending_mission_runs = queued
 		_save()
+	elif not DailyMissionsScript.contains_run(pending_mission_runs, run_id) and not DailyMissionsScript.contains_run(pending_mission_hold, run_id):
+		var held: Array = DailyMissionsScript.enqueue(pending_mission_hold, run_id, pipes, seconds, gameplay_coins, dive, owner, mission_date)
+		if held != pending_mission_hold:
+			pending_mission_hold = held
+			_save()
+		elif pending_mission_runs.size() >= DailyMissionsScript.MAX_PENDING_RUNS and pending_mission_hold.size() >= DailyMissionsScript.MAX_MISSION_HOLD and DailyMissionsScript.valid_run_id(run_id) and DailyMissionsScript.accept_run(pipes, seconds, gameplay_coins, entered) and DailyMissionsScript.accept_dive(pipes, dive):
+			mission_runs_refused += 1
+			push_warning("[missions] queue full; run %s was not stored. Older unsubmitted runs were kept." % run_id)
+			_save()
 	elif _save_dirty:
 		_save()
 	if not upload:
@@ -1265,6 +1285,8 @@ func drop_mission_run(run_id: String) -> void:
 	if not changed:
 		return
 	pending_mission_runs = kept
+	while pending_mission_runs.size() < DailyMissionsScript.MAX_PENDING_RUNS and not pending_mission_hold.is_empty():
+		pending_mission_runs.append(pending_mission_hold.pop_front())
 	_save()
 
 
@@ -1502,6 +1524,15 @@ func note_ranked_attempts(challenge_id: String, used: int, resets_unix: int = -1
 		_save()
 
 
+func _owner_for_new_pending() -> String:
+	var backend := get_node_or_null("/root/Backend")
+	if backend != null and backend.has_method("has_session") and backend.has_session():
+		var uid := str(backend.auth.user_id).strip_edges()
+		if uid != "" and not uid.begins_with("local_"):
+			return uid
+	return player_id.strip_edges()
+
+
 func has_pending_finalize() -> bool:
 	return not pending_finalize_entries().is_empty()
 
@@ -1543,33 +1574,36 @@ func remember_pending_finalize(attempt_id: String, score: int, player_label: Str
 			previous = row
 			continue
 		kept.append(row)
-	var challenge_date := _pinned_challenge_date
+	var challenge_date := str(previous.get("challenge_date", "")).substr(0, 10)
+	if challenge_date == "":
+		challenge_date = _pinned_challenge_date
 	if challenge_date == "":
 		challenge_date = str(active_challenge.get("challenge_date", "")).substr(0, 10)
-	if challenge_date == "":
-		challenge_date = str(previous.get("challenge_date", "")).substr(0, 10)
-	var challenge_id := _pinned_challenge_id
+	var challenge_id := str(previous.get("challenge_id", "")).strip_edges()
+	if challenge_id == "":
+		challenge_id = _pinned_challenge_id
 	if challenge_id == "":
 		challenge_id = str(active_challenge.get("challenge_id", "")).strip_edges()
-	if challenge_id == "":
-		challenge_id = str(previous.get("challenge_id", "")).strip_edges()
-	var owner := _pinned_player_id
-	if owner == "":
-		owner = player_id.strip_edges()
-	if owner == "":
-		owner = str(previous.get("player_id", "")).strip_edges()
+	var owner := str(previous.get("player_id", "")).strip_edges()
+	if previous.is_empty():
+		owner = _owner_for_new_pending()
+	var stored_score := score
+	if not previous.is_empty():
+		stored_score = int(previous.get("score", score))
 	kept.append({
 		"attempt_id": id,
-		"score": score,
-		"name": player_label,
+		"score": stored_score,
+		"name": player_label if str(previous.get("name", "")) == "" else str(previous.get("name", player_label)),
 		"challenge_date": challenge_date,
 		"challenge_id": challenge_id,
 		"player_id": owner,
+		"terminal": bool(previous.get("terminal", false)),
+		"detail": str(previous.get("detail", "")),
 	})
 	pending_finalizes = kept
 	pending_finalize_attempt = id
-	pending_finalize_score = score
-	pending_finalize_name = player_label
+	pending_finalize_score = stored_score
+	pending_finalize_name = str(kept[kept.size() - 1].get("name", player_label))
 	_save()
 
 
@@ -1634,6 +1668,8 @@ func _finalize_row(id: String, score: int, player_label: String, source: Diction
 		"challenge_date": str(source.get("challenge_date", "")).substr(0, 10),
 		"challenge_id": str(source.get("challenge_id", "")).strip_edges(),
 		"player_id": str(source.get("player_id", "")).strip_edges(),
+		"terminal": bool(source.get("terminal", false)),
+		"detail": str(source.get("detail", "")),
 	}
 
 

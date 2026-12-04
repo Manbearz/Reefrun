@@ -11,6 +11,9 @@ const MAX_PIPES_PER_RUN := 20000
 const MAX_SECONDS_PER_RUN := 86400
 const MAX_STORED_RUNS := 60
 const MAX_PENDING_RUNS := 40
+# Extra durable rows once the active queue is full. Still bounded.
+# A further valid run is refused out loud instead of deleting an older one.
+const MAX_MISSION_HOLD := 40
 const REWARDS := {
 	"easy": 5,
 	"medium": 10,
@@ -126,19 +129,24 @@ static func count_lane_change(before: int, after: int) -> Dictionary:
 	return {"lanes": 1, "left": 0, "right": 1}
 
 
-static func enqueue(pending: Array, run_id: String, pipes: int, seconds: int, coins: int, dive: Dictionary = {}) -> Array:
+static func contains_run(rows: Array, run_id: String) -> bool:
+	for item in rows:
+		if typeof(item) == TYPE_DICTIONARY and str(item.get("id", "")) == run_id:
+			return true
+	return false
+
+
+static func enqueue(pending: Array, run_id: String, pipes: int, seconds: int, coins: int, dive: Dictionary = {}, player_id: String = "", mission_date: String = "") -> Array:
 	var entered := int(dive.get("dives_entered", 0))
 	if not valid_run_id(run_id) or not accept_run(pipes, seconds, coins, entered) or not accept_dive(pipes, dive):
 		return pending
-	for item in pending:
-		if typeof(item) != TYPE_DICTIONARY:
-			continue
-		if str(item.get("id", "")) == run_id:
-			return pending
+	if contains_run(pending, run_id):
+		return pending
+	# The active queue stays at 40. A full queue keeps every unsubmitted run.
+	if pending.size() >= MAX_PENDING_RUNS:
+		return pending
 	var next: Array = pending.duplicate(true)
-	if next.size() >= MAX_PENDING_RUNS:
-		next.pop_front()
-	next.append({
+	var row := {
 		"id": run_id,
 		"pipes": pipes,
 		"seconds": seconds,
@@ -151,7 +159,12 @@ static func enqueue(pending: Array, run_id: String, pipes: int, seconds: int, co
 		"lanes_right": int(dive.get("lanes_right", 0)),
 		"obstacles": int(dive.get("obstacles", 0)),
 		"mines": int(dive.get("mines", 0)),
-	})
+	}
+	if player_id != "":
+		row["player_id"] = player_id
+	if mission_date != "":
+		row["mission_date"] = mission_date
+	next.append(row)
 	return next
 
 

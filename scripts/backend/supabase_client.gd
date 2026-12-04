@@ -93,6 +93,7 @@ func _request_json(method: String, url: String, headers: PackedStringArray, body
 		_http = null
 	result.godot_http_result = int(completed[0])
 	var status := int(completed[1])
+	result.retry_after = _retry_after_seconds(completed[2])
 	var raw: PackedByteArray = completed[3]
 	result.status = status
 	var text := raw.get_string_from_utf8()
@@ -126,6 +127,19 @@ func _has_header(headers: PackedStringArray, name: String) -> bool:
 		if str(header).strip_edges().to_lower().begins_with(prefix):
 			return true
 	return false
+
+
+func _retry_after_seconds(headers) -> int:
+	var packed := PackedStringArray()
+	if headers is PackedStringArray:
+		packed = headers
+	elif headers is Array:
+		for header in headers:
+			packed.append(str(header))
+	var raw := _header_value(packed, "Retry-After")
+	if raw.is_valid_int():
+		return clampi(int(raw), 0, 300)
+	return 0
 
 
 func _header_value(headers: PackedStringArray, name: String) -> String:

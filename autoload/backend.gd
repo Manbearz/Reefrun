@@ -17,6 +17,7 @@ const FallbackScript := preload("res://scripts/fallback_ghost_factory.gd")
 const ShareRewardScript := preload("res://scripts/backend/share_reward_repository.gd")
 const DailyMissionRepoScript := preload("res://scripts/backend/daily_mission_repository.gd")
 const DailyMissionsScript := preload("res://scripts/daily_missions.gd")
+const GhostBankScript := preload("res://scripts/ghost_bank.gd")
 const ReferralRulesScript := preload("res://scripts/share/referral_rules.gd")
 
 signal signed_in(user_id: String)
@@ -51,6 +52,10 @@ var _lb_busy := false
 var _ghost_cache: Dictionary = {}
 var _roster: Dictionary = {}
 var _pending_uploads: Array = []
+var _ghost_flushing := false
+var _ghost_flush_again := false
+var _ghost_inflight := {}
+var _mission_wait := {}
 var _challenge: Dictionary = {}
 var _server_as_of := 0
 var _local_at_fetch := 0
@@ -614,10 +619,34 @@ func cached_ghost_runs_for_challenge(challenge_id: String) -> Array:
 
 
 func upload_ghost_run(run) -> void:
-	if run == null or not is_configured() or not has_session():
+	if run == null or not is_configured():
 		return
-	_pending_uploads.append(run)
+	if not _remember_ghost_upload(run):
+		return
 	call_deferred("_flush_uploads")
+
+
+# ghost_runs has no client run id and no unique replay key. A lost insert
+# response cannot be retried without risking a second row. Phase 3 needs an
+# idempotency key before a lost response can be posted again.
+func classify_ghost_upload(result: Dictionary) -> String:
+	var status := int(result.get("status", 0))
+	if status >= 200 and status < 300 and bool(result.get("ok", false)):
+		return "acked"
+	if status == 401 or status == 403:
+		return "auth"
+	if status == 408 or status == 429 or status >= 500:
+		return "unacked"
+	if status == 400 or status == 404 or status == 409 or status == 422:
+		return "terminal"
+	if status == 0:
+		var code := int(result.get("godot_http_result", -1))
+		if code == HTTPRequest.RESULT_CANT_RESOLVE or code == HTTPRequest.RESULT_CANT_CONNECT or code == HTTPRequest.RESULT_CONNECTION_ERROR or code == HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR:
+			return "retry"
+		if code == HTTPRequest.RESULT_NO_RESPONSE or code == HTTPRequest.RESULT_TIMEOUT:
+			return "unacked"
+		return "retry"
+	return "unacked"
 
 
 func begin_life_request() -> void:
@@ -873,11 +902,12 @@ func _send_authed(method: String, url: String, body: String, independent: bool, 
 	return await _client.request_json(method, url, headers, body)
 
 
-func _authed_request(method: String, url: String, body: String = "", independent := false, prefer_minimal := true) -> Dictionary:
+func _authed_request(method: String, url: String, body: String = "", independent := false, prefer_minimal := true, retry_transport := true) -> Dictionary:
 	if auth != null and auth.needs_refresh():
 		await _refresh_session()
 	var result := await _send_with_clock_retry(method, url, body, independent, prefer_minimal)
-	if _is_transport_failure(result):
+	# Ghost inserts are not idempotent. A lost response must not be posted again here.
+	if retry_transport and _is_transport_failure(result):
 		await get_tree().create_timer(0.8).timeout
 		result = await _send_with_clock_retry(method, url, body, independent, prefer_minimal)
 		result["retried_after_transport"] = true
@@ -1078,12 +1108,31 @@ func _process(_delta: float) -> void:
 
 
 func _flush_uploads() -> void:
-	if _pending_uploads.is_empty():
+	if _ghost_flushing:
+		_ghost_flush_again = true
 		return
-	var queued: Array = _pending_uploads.duplicate()
-	_pending_uploads.clear()
-	for run in queued:
-		await _upload_ghost_run(run)
+	_ghost_flushing = true
+	var rows: Array = GameSession.pending_ghost_uploads.duplicate(true)
+	for row in rows:
+		if typeof(row) != TYPE_DICTIONARY:
+			continue
+		var key := str(row.get("key", ""))
+		var state := str(row.get("state", ""))
+		if key == "" or state == "terminal" or state == "unacked" or _ghost_inflight.has(key):
+			continue
+		var owner := str(row.get("player_id", "")).strip_edges()
+		if owner != "" and (not has_session() or auth.user_id != owner):
+			continue
+		if not has_session():
+			break
+		_ghost_inflight[key] = true
+		var outcome := await _upload_ghost_row(row)
+		_ghost_inflight.erase(key)
+		_settle_ghost_upload(key, outcome)
+	_ghost_flushing = false
+	if _ghost_flush_again:
+		_ghost_flush_again = false
+		call_deferred("_flush_uploads")
 
 
 func set_mission_sync_blocked(blocked: bool) -> void:
@@ -1103,31 +1152,105 @@ func _pre_match_network_allowed() -> bool:
 	return not gameplay_blocks_mission_sync(str(tree.current_scene.scene_file_path))
 
 
-func _upload_ghost_run(run) -> void:
-	if run == null or str(run.challenge_id) == "" or not has_session():
-		return
+func _remember_ghost_upload(run) -> bool:
+	if run == null or not run.has_method("is_valid") or not run.is_valid():
+		return false
+	if str(run.challenge_id).strip_edges() == "" or str(run.run_id).strip_edges() == "":
+		return false
+	var key := str(run.run_id).strip_edges()
+	for row in GameSession.pending_ghost_uploads:
+		if typeof(row) == TYPE_DICTIONARY and str(row.get("key", "")) == key:
+			return false
+	GameSession.pending_ghost_uploads.append({
+		"key": key,
+		"run_id": key,
+		"player_id": str(run.player_id).strip_edges(),
+		"challenge_id": str(run.challenge_id).strip_edges(),
+		"course_seed": int(run.course_seed),
+		"score": int(run.score),
+		"death_tick": int(run.death_tick),
+		"physics_version": int(run.physics_version),
+		"course_version": int(run.course_version),
+		"state": "pending",
+		"detail": "",
+	})
+	_pending_uploads = GameSession.pending_ghost_uploads
+	GameSession._save()
+	return true
+
+
+func _upload_ghost_row(row: Dictionary) -> String:
+	var replay = _load_queued_replay(row)
+	if replay == null:
+		return "terminal:missing_replay"
+	if str(replay.player_id).strip_edges() != str(row.get("player_id", "")).strip_edges():
+		return "terminal:player_mismatch"
+	if int(replay.score) != int(row.get("score", -1)) or int(replay.course_seed) != int(row.get("course_seed", -1)):
+		return "terminal:replay_mismatch"
 	var body := {
 		"player_id": auth.user_id,
-		"challenge_id": run.challenge_id,
-		"course_seed": run.course_seed,
-		"display_name": run.label(),
-		"fish_id": run.fish_id,
-		"hat_id": run.hat_id,
-		"flap_ticks": _ticks_array(run.legacy_flap_ticks() if run.has_method("legacy_flap_ticks") else run.flap_ticks),
-		"death_tick": run.death_tick,
-		"score": run.score,
-		"physics_version": run.physics_version,
-		"course_version": run.course_version,
+		"challenge_id": replay.challenge_id,
+		"course_seed": replay.course_seed,
+		"display_name": replay.label(),
+		"fish_id": replay.fish_id,
+		"hat_id": replay.hat_id,
+		"flap_ticks": _ticks_array(replay.legacy_flap_ticks() if replay.has_method("legacy_flap_ticks") else replay.flap_ticks),
+		"death_tick": replay.death_tick,
+		"score": replay.score,
+		"physics_version": replay.physics_version,
+		"course_version": replay.course_version,
 	}
 	var result: Dictionary = await _authed_request(
 		"POST",
 		ConfigScript.project_url() + "/rest/v1/ghost_runs",
 		JSON.stringify(body),
 		true,
-		true
+		true,
+		false
 	)
-	if not result.ok:
-		push_warning("[backend] ghost upload skipped: %s" % str(result.error))
+	var kind := classify_ghost_upload(result)
+	if kind == "auth":
+		await _restore_finalize_session()
+		return "auth"
+	if kind == "unacked":
+		return "unacked:%d" % int(result.get("retry_after", 0))
+	if kind == "terminal":
+		return "terminal:%s" % str(result.get("error", "rejected"))
+	if kind == "acked":
+		return "acked"
+	return "retry"
+
+
+func _load_queued_replay(row: Dictionary):
+	var bank = GhostBankScript.new()
+	for run in bank.get_runs(int(row.get("course_seed", 0))):
+		if str(run.run_id) == str(row.get("run_id", "")):
+			return run
+	return null
+
+
+func _settle_ghost_upload(key: String, outcome: String) -> void:
+	var kept: Array = []
+	var changed := false
+	for row in GameSession.pending_ghost_uploads:
+		if typeof(row) != TYPE_DICTIONARY or str(row.get("key", "")) != key:
+			kept.append(row)
+			continue
+		changed = true
+		if outcome == "acked":
+			continue
+		row["state"] = outcome.get_slice(":", 0)
+		row["detail"] = outcome
+		if row["state"] != "pending" and row["state"] != "retry" and row["state"] != "auth" and row["state"] != "unacked" and row["state"] != "terminal":
+			row["state"] = "retry"
+		kept.append(row)
+	if not changed:
+		return
+	GameSession.pending_ghost_uploads = kept
+	_pending_uploads = kept
+	GameSession._save()
+	if outcome != "acked":
+		push_warning("[backend] ghost upload %s: %s" % [key, outcome])
 
 
 func _ticks_array(ticks: PackedInt32Array) -> Array:
@@ -1193,6 +1316,11 @@ func finalize_daily_attempt(attempt_id: String, score: int, display_name: String
 		return
 	if GameSession.has_method("remember_pending_finalize"):
 		GameSession.remember_pending_finalize(clean_id, score, display_name)
+	if _finalize_owner_mismatch(clean_id):
+		_log_rpc("finalize_daily_attempt", {"ok": false, "status": 0, "error": "identity_mismatch"})
+		_set_daily_submit_error("identity_mismatch")
+		_finalize_running = false
+		return
 	if not is_configured():
 		_log_rpc("finalize_daily_attempt", {"ok": false, "status": 0, "error": "not_configured"})
 		_set_daily_submit_error("not_configured")
@@ -1232,6 +1360,8 @@ func finalize_daily_attempt(attempt_id: String, score: int, display_name: String
 		_safe_auth_error(result) if not parsed.get("stored", false) else "",
 	])
 	if not parsed.get("stored", false):
+		if _finalize_error_is_terminal(result, parsed):
+			_mark_finalize_terminal(clean_id, str(parsed.get("error", result.get("error", ""))))
 		_set_daily_submit_error(str(parsed.get("error", result.get("error", "not_stored"))))
 		_finalize_running = false
 		return
@@ -1398,6 +1528,7 @@ func _menu_followup() -> void:
 	if has_session():
 		await _retry_pending_finalize()
 		await _retry_pending_unlimited()
+		_flush_uploads()
 		if _share_network_allowed():
 			await refresh_share_rewards()
 		if _lb_needs_refresh and _pre_match_network_allowed():
@@ -1416,7 +1547,7 @@ func _retry_pending_finalize() -> void:
 		"name": str(GameSession.pending_finalize_name),
 	}]
 	for row in queued:
-		if typeof(row) != TYPE_DICTIONARY:
+		if typeof(row) != TYPE_DICTIONARY or bool(row.get("terminal", false)):
 			continue
 		await finalize_daily_attempt(
 			str(row.get("attempt_id", "")),
@@ -1427,6 +1558,39 @@ func _retry_pending_finalize() -> void:
 
 func _has_pending_finalize() -> bool:
 	return GameSession.has_method("has_pending_finalize") and GameSession.has_pending_finalize()
+
+
+func _finalize_owner_mismatch(attempt_id: String) -> bool:
+	if not has_session():
+		return false
+	for row in GameSession.pending_finalize_entries():
+		if str(row.get("attempt_id", "")) != attempt_id:
+			continue
+		var owner := str(row.get("player_id", "")).strip_edges()
+		return owner != "" and not owner.begins_with("local_") and owner != auth.user_id
+	return false
+
+
+func _finalize_error_is_terminal(result: Dictionary, parsed: Dictionary) -> bool:
+	var status := int(result.get("status", parsed.get("status", 0)))
+	if status != 400 and status != 422:
+		return false
+	var err := str(parsed.get("error", result.get("error", ""))).to_lower()
+	return err.find("invalid score") >= 0 or err.find("missing attempt") >= 0
+
+
+func _mark_finalize_terminal(attempt_id: String, detail: String) -> void:
+	var changed := false
+	for row in GameSession.pending_finalizes:
+		if typeof(row) != TYPE_DICTIONARY:
+			continue
+		if str(row.get("attempt_id", "")).strip_edges() != attempt_id:
+			continue
+		row["terminal"] = true
+		row["detail"] = detail.substr(0, 80)
+		changed = true
+	if changed:
+		GameSession._save()
 
 
 func _retry_pending_unlimited() -> void:
@@ -1596,13 +1760,26 @@ func flush_daily_missions() -> void:
 		daily_missions_changed.emit()
 	var pending: Array = GameSession.pending_mission_runs.duplicate()
 	var stopped := false
+	var record_error := false
+	var sent := 0
 	for run in pending:
 		if typeof(run) != TYPE_DICTIONARY:
 			continue
+		if sent >= 4:
+			break
 		var run_id := str(run.get("id", ""))
+		var owner := str(run.get("player_id", "")).strip_edges()
+		if owner != "" and not owner.begins_with("local_") and auth.user_id != owner:
+			continue
+		if int(_mission_wait.get(run_id, 0)) > int(Time.get_unix_time_from_system()):
+			continue
 		var pipes := int(run.get("pipes", 0))
 		var seconds := int(run.get("seconds", 0))
 		var coins := int(run.get("coins", 0))
+		sent += 1
+		# The RPC stamps the server's Eastern date and is idempotent on
+		# (player_id, run_id). mission_date on the row is kept for recovery.
+		# A retry after midnight cannot move that run onto the previous day.
 		var body: String = _missions.record_body(run_id, pipes, seconds, coins, run)
 		var result: Dictionary = await _authed_request("POST", _missions.record_url(), body, true, false)
 		var used_legacy := false
@@ -1610,8 +1787,8 @@ func flush_daily_missions() -> void:
 			if _mission_run_has_dive_facts(run):
 				push_warning("[missions] record_unlimited_mission_run has no 12-argument form; run %s stayed pending so its Deep Dive fields were not dropped" % run_id)
 				mission_note = "error"
-				stopped = true
-				break
+				record_error = true
+				continue
 			push_warning("[missions] 12-argument recorder missing; retrying pipe-only run %s with the same run id" % run_id)
 			used_legacy = true
 			result = await _authed_request(
@@ -1630,21 +1807,32 @@ func flush_daily_missions() -> void:
 		if used_legacy and reason == "rejected" and pipes > 80:
 			push_warning("[missions] server still rejects runs above 80 pipes; run %s stayed pending" % run_id)
 			mission_note = "error"
-			stopped = true
-			break
+			record_error = true
+			continue
 		if reason == "rejected" or reason == "duplicate" or accepted:
 			GameSession.drop_mission_run(str(run.get("id", "")))
 			if accepted:
 				GameSession.apply_mission_board(data)
-		else:
+			continue
+		var status := int(result.get("status", 0))
+		var wait := int(result.get("retry_after", 0))
+		if wait > 0:
+			_mission_wait[run_id] = int(Time.get_unix_time_from_system()) + wait
+		if status == 401 or status == 403:
+			mission_note = "error"
+			record_error = true
 			stopped = true
 			break
-	if not stopped:
+		mission_note = "error"
+		record_error = true
+		continue
+	if not stopped and (sent > 0 or pending.is_empty()):
 		var board_result: Dictionary = await _authed_request("POST", _missions.board_url(), "{}", true, false)
 		var board: Variant = board_result.get("data", {})
 		if bool(board_result.get("ok", false)) and typeof(board) == TYPE_DICTIONARY and bool(board.get("ok", false)):
 			GameSession.apply_mission_board(board)
-			mission_note = ""
+			if not record_error:
+				mission_note = ""
 		elif GameSession.mission_board.is_empty():
 			mission_note = "error"
 	elif GameSession.mission_board.is_empty():
