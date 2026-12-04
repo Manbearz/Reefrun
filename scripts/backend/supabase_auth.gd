@@ -5,14 +5,28 @@ extends RefCounted
 # Do not put service-role keys here.
 
 const ConfigScript := preload("res://scripts/backend/supabase_config.gd")
+const StoreScript := preload("res://scripts/atomic_config_store.gd")
 
 var access_token := ""
 var refresh_token := ""
 var user_id := ""
 var expires_at := 0
+# A refresh token the server has rejected. Kept on disk; not treated as a new install.
+var refresh_rejected := false
+# The session file exists but no copy could be read. Do not mint a replacement account.
+var session_unrecoverable := false
+# The loaded session belongs to a different player than the profile. The file is
+# left untouched. Online calls stay off until the session user matches.
+var identity_held := false
+var identity_mismatch := false
+var session_source := ""
+var _disk_cfg: ConfigFile
+var _store
 
 
 func has_session() -> bool:
+	if identity_mismatch or identity_held:
+		return false
 	return not access_token.is_empty() and not user_id.is_empty()
 
 
@@ -37,9 +51,28 @@ func can_restore() -> bool:
 
 
 func load_session() -> bool:
-	var cfg := ConfigFile.new()
-	if cfg.load(ConfigScript.SESSION_PATH) != OK:
+	session_unrecoverable = false
+	identity_held = false
+	var found: Dictionary = _files().recover(ConfigScript.SESSION_PATH, Callable(StoreScript, "session_verdict"))
+	session_source = str(found.get("source", ""))
+	if bool(found.get("blocked", false)):
+		session_unrecoverable = true
+		session_source = str(found.get("reason", ""))
+		push_error("[auth] session hold reason=%s" % session_source)
 		return false
+	if not bool(found.get("ok", false)):
+		session_source = "new_install"
+		return false
+	var cfg: ConfigFile = found.get("cfg", null)
+	if cfg == null:
+		session_unrecoverable = true
+		push_error("[auth] session hold reason=unrecoverable")
+		return false
+	_disk_cfg = cfg
+	if session_source != "primary" and session_source != "":
+		# A backup token may already have been rotated. The caller must try it
+		# and must not treat a rejection as a brand-new player.
+		push_warning("[auth] session recovered source=%s" % session_source)
 	access_token = str(cfg.get_value("session", "access_token", ""))
 	refresh_token = str(cfg.get_value("session", "refresh_token", ""))
 	user_id = str(cfg.get_value("session", "user_id", ""))
@@ -54,16 +87,41 @@ func load_session() -> bool:
 	return can_restore()
 
 
-func save_session() -> void:
-	var cfg := ConfigFile.new()
+func save_session() -> bool:
+	if session_unrecoverable or identity_held:
+		push_error("[auth] session not written reason=%s" % ("unrecoverable" if session_unrecoverable else "identity_held"))
+		return false
+	var cfg := StoreScript.copy_config(_disk_cfg)
 	cfg.set_value("session", "access_token", access_token)
 	cfg.set_value("session", "refresh_token", refresh_token)
 	cfg.set_value("session", "user_id", user_id)
 	cfg.set_value("session", "expires_at", expires_at)
-	cfg.save(ConfigScript.SESSION_PATH)
+	cfg.set_value("meta", "schema", StoreScript.SCHEMA_VERSION)
+	cfg.set_value("meta", "generation", StoreScript.generation_of(_disk_cfg) + 1)
+	var err: Error = _files().commit(ConfigScript.SESSION_PATH, cfg, Callable(StoreScript, "session_verdict"))
+	if err != OK:
+		push_warning("[auth] session write failed code=%d" % err)
+		return false
+	_disk_cfg = cfg
+	session_source = "primary"
+	return true
 
 
-func apply_payload(data: Variant) -> bool:
+func hold_credentials() -> void:
+	# Drop in-memory secrets only. The session file stays where it is.
+	identity_held = true
+	access_token = ""
+	refresh_token = ""
+	expires_at = 0
+
+
+func _files():
+	if _store == null:
+		_store = StoreScript.new()
+	return _store
+
+
+func apply_payload(data: Variant, persist: bool = true) -> bool:
 	if typeof(data) != TYPE_DICTIONARY:
 		return false
 	var root: Dictionary = data
@@ -76,6 +134,10 @@ func apply_payload(data: Variant) -> bool:
 	var uid := _extract_user_id(root, session)
 	if token.is_empty():
 		return false
+	# A refresh for a different account must not be attached to the current user.
+	if not uid.is_empty() and not user_id.is_empty() and uid != user_id:
+		identity_mismatch = true
+		return false
 	access_token = token
 	if not refresh.is_empty():
 		refresh_token = refresh
@@ -87,8 +149,25 @@ func apply_payload(data: Variant) -> bool:
 		expires_at = explicit_exp
 	else:
 		expires_at = int(Time.get_unix_time_from_system()) + maxi(expires_in, 60)
-	save_session()
-	return has_session()
+	refresh_rejected = false
+	if persist:
+		save_session()
+	return not access_token.is_empty() and not user_id.is_empty()
+
+
+func restore_disk_credentials() -> void:
+	# Drop a token that was applied in memory but must not replace the file.
+	identity_mismatch = true
+	if _disk_cfg == null:
+		access_token = ""
+		refresh_token = ""
+		expires_at = 0
+		return
+	access_token = str(_disk_cfg.get_value("session", "access_token", ""))
+	refresh_token = str(_disk_cfg.get_value("session", "refresh_token", ""))
+	user_id = str(_disk_cfg.get_value("session", "user_id", ""))
+	expires_at = int(_disk_cfg.get_value("session", "expires_at", 0))
+	identity_mismatch = true
 
 
 func apply_user_id(uid: String) -> bool:

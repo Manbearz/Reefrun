@@ -1696,6 +1696,9 @@ func _reward_elapsed() -> float:
 
 
 func _watch_coin_ad() -> void:
+	if GameSession.profile_save_blocked():
+		_set_coin_ad_note("SAVE NOT READ")
+		return
 	if _reward_request_active or _coin_reward_claimed or RewardedAds.is_show_active():
 		return
 	if not _coin_offer_open:
@@ -1729,7 +1732,7 @@ func _finish_coin_ad() -> void:
 	_coin_offer_open = false
 	_invalidate_reward_session()
 	var bonus := _run_coins
-	if GameSession.practice_daily:
+	if GameSession.practice_daily or GameSession.profile_save_blocked():
 		_run_coins = 0
 		bonus = 0
 	if bonus > 0:

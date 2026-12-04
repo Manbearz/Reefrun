@@ -73,6 +73,7 @@ var daily_submit_error := ""
 var _followup_busy := false
 var _finalize_running := false
 var _finalize_confirmed := {}
+var anonymous_signup_attempts := 0
 
 const FINALIZE_TRIES := 3
 const FINALIZE_RETRY_SEC := 0.6
@@ -607,7 +608,7 @@ func cached_ghost_runs_for_challenge(challenge_id: String) -> Array:
 
 
 func upload_ghost_run(run) -> void:
-	if run == null or not is_configured() or auth == null or not auth.has_session():
+	if run == null or not is_configured() or not has_session():
 		return
 	_pending_uploads.append(run)
 	call_deferred("_flush_uploads")
@@ -637,19 +638,50 @@ func _bootstrap() -> void:
 		return
 	_busy = true
 	if auth.load_session():
-		if not auth.user_id.is_empty() and not auth.user_id.begins_with("local_"):
-			_adopt_supabase_user(auth.user_id)
-		if not auth.access_token_fresh() and _pre_match_network_allowed() and auth.has_refresh_token():
-			await _refresh_session()
-	# A saved refresh_token means this is the same anonymous user. Do not sign up again.
-	if auth.user_id.is_empty() and not auth.has_refresh_token() and _pre_match_network_allowed():
+		if _loaded_identity_matches():
+			if not auth.user_id.is_empty() and not auth.user_id.begins_with("local_"):
+				_adopt_supabase_user(auth.user_id)
+			if not auth.access_token_fresh() and _pre_match_network_allowed() and auth.has_refresh_token():
+				await _refresh_session()
+	# A saved refresh token, an established profile id, or a session that cannot
+	# be read means this device already belongs to someone. Do not sign up again.
+	if _may_sign_up_anonymous():
 		await _sign_in_anonymous()
-	if auth.has_session():
+	if auth.has_session() and _loaded_identity_matches():
 		_adopt_supabase_user(auth.user_id)
 	_busy = false
 	_resolve_identity()
 	_log_daily_auth("bootstrap")
 	_menu_followup()
+
+
+func _loaded_identity_matches() -> bool:
+	if auth == null:
+		return false
+	var uid := str(auth.user_id).strip_edges()
+	if uid.is_empty() or uid.begins_with("local_"):
+		return not auth.identity_held and not auth.identity_mismatch
+	if GameSession.has_method("has_established_supabase_id") and GameSession.has_established_supabase_id():
+		if GameSession.player_id != uid:
+			# The file stays where it is. Online calls stop until the session
+			# user and the saved profile are the same account.
+			push_error("[auth] session does not match the saved profile")
+			auth.identity_mismatch = true
+			return false
+	auth.identity_mismatch = false
+	return true
+
+
+func _may_sign_up_anonymous() -> bool:
+	if not _pre_match_network_allowed() or auth == null:
+		return false
+	if auth.session_unrecoverable or auth.identity_held or auth.identity_mismatch or auth.refresh_rejected:
+		return false
+	if GameSession.has_method("has_established_supabase_id") and GameSession.has_established_supabase_id():
+		return false
+	if not auth.user_id.is_empty() or auth.has_refresh_token():
+		return false
+	return true
 
 
 func _ensure_fresh_session() -> void:
@@ -664,8 +696,9 @@ func _ensure_fresh_session() -> void:
 
 
 func _sign_in_anonymous() -> void:
-	if not _pre_match_network_allowed():
+	if not _may_sign_up_anonymous():
 		return
+	anonymous_signup_attempts += 1
 	var result: Dictionary = await _client.request_json(
 		"POST",
 		auth.signup_url(),
@@ -706,28 +739,67 @@ func _refresh_session() -> bool:
 	if _refresh_busy:
 		while _refresh_busy:
 			await get_tree().process_frame
-		return auth.access_token_fresh()
-	if not auth.has_refresh_token():
+		return auth.has_session() and auth.access_token_fresh()
+	if auth.identity_mismatch or auth.refresh_rejected or not auth.has_refresh_token():
 		return false
 	_refresh_busy = true
-	var previous_uid := str(auth.user_id)
 	var result: Dictionary = await _client.request_json_independent(
 		"POST",
 		auth.refresh_url(),
 		_client.auth_headers(),
 		JSON.stringify({"refresh_token": auth.refresh_token})
 	)
-	var applied: bool = bool(result.ok) and auth.apply_payload(result.data)
+	# Keep the new token in memory until the profile id agrees. A mismatch
+	# restores the previous file so another account cannot be stored or used.
+	var applied: bool = bool(result.ok) and auth.apply_payload(result.data, false)
 	if applied:
-		if not previous_uid.is_empty() and auth.user_id != previous_uid:
-			auth.user_id = previous_uid
+		if _loaded_identity_matches():
 			auth.save_session()
-		_adopt_supabase_user(auth.user_id)
+			_adopt_supabase_user(auth.user_id)
+			_refresh_busy = false
+			return true
+		auth.restore_disk_credentials()
+		push_warning("[auth] session refresh blocked identity mismatch")
 		_refresh_busy = false
-		return true
-	push_warning("[auth] session refresh failed: %s" % _safe_auth_error(result))
+		return false
+	if auth.identity_mismatch:
+		push_warning("[auth] session refresh blocked identity mismatch")
+		_refresh_busy = false
+		return false
+	var kind := _refresh_failure_kind(result)
+	if kind == "rejected":
+		auth.refresh_rejected = true
+	# Keep the stored credentials. A timeout, an outage, or a rejected refresh
+	# must not delete them or start a second anonymous account.
+	push_warning("[auth] session refresh %s status=%d detail=%s" % [
+		kind,
+		int(result.get("status", 0)),
+		_redact_secret(_safe_auth_error(result)),
+	])
 	_refresh_busy = false
 	return false
+
+
+func _refresh_failure_kind(result: Dictionary) -> String:
+	var status := int(result.get("status", 0))
+	if _is_transport_failure(result) or status == 0 or status == 408 or status == 429 or status >= 500:
+		return "temporary"
+	if status == 400 or status == 401 or status == 403:
+		return "rejected"
+	return "temporary"
+
+
+func _redact_secret(text: String) -> String:
+	var out := text
+	if auth == null:
+		return out
+	var refresh := str(auth.refresh_token)
+	var access := str(auth.access_token)
+	if refresh.length() >= 8:
+		out = out.replace(refresh, "[redacted]")
+	if access.length() >= 8:
+		out = out.replace(access, "[redacted]")
+	return out
 
 
 func _is_jwt_expired(result: Dictionary) -> bool:
@@ -1009,7 +1081,7 @@ func _pre_match_network_allowed() -> bool:
 
 
 func _upload_ghost_run(run) -> void:
-	if run == null or str(run.challenge_id) == "":
+	if run == null or str(run.challenge_id) == "" or not has_session():
 		return
 	var body := {
 		"player_id": auth.user_id,

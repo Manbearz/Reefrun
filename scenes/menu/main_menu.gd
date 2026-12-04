@@ -233,6 +233,60 @@ func _ready() -> void:
 			_open_modes()
 	else:
 		_refresh_daily_status()
+	_show_profile_hold_notice()
+
+
+func _show_profile_hold_notice() -> void:
+	if GameSession.claim_profile_hold_notice() == "":
+		return
+	var layer := Control.new()
+	layer.name = "ProfileHoldNotice"
+	layer.z_index = 200
+	layer.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(layer)
+	var dim := ColorRect.new()
+	dim.color = Palette.SHADOW
+	dim.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	layer.add_child(dim)
+	var panel := ColorRect.new()
+	panel.color = Palette.PANEL
+	panel.position = Vector2(36, 250)
+	panel.size = Vector2(RR.VIEW_W - 72, 340)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(panel)
+	var lines: PackedStringArray = PackedStringArray([
+		"SAVE NOT READ",
+		"COINS AND PURCHASES",
+		"WILL NOT BE KEPT",
+		"UNLIMITED STILL PLAYS",
+	])
+	var y := panel.position.y + 36.0
+	for line in lines:
+		var label := SpriteTextScript.new()
+		label.position = Vector2(panel.position.x, y)
+		label.configure(line, 22, Vector2(panel.size.x, 32), HORIZONTAL_ALIGNMENT_CENTER, false, true)
+		layer.add_child(label)
+		y += 42.0
+	var ok := ColorRect.new()
+	ok.color = Palette.SAND
+	ok.position = Vector2(panel.position.x + (panel.size.x - 180.0) * 0.5, panel.position.y + panel.size.y - 78.0)
+	ok.size = Vector2(180, 52)
+	ok.mouse_filter = Control.MOUSE_FILTER_STOP
+	layer.add_child(ok)
+	var ok_label := SpriteTextScript.new()
+	ok_label.configure("OK", 22, ok.size, HORIZONTAL_ALIGNMENT_CENTER)
+	ok.add_child(ok_label)
+	ok.gui_input.connect(func(event: InputEvent) -> void:
+		var pressed := false
+		if event is InputEventMouseButton:
+			pressed = (event as InputEventMouseButton).pressed
+		elif event is InputEventScreenTouch:
+			pressed = (event as InputEventScreenTouch).pressed
+		if pressed:
+			layer.queue_free()
+	)
 
 
 func _process(delta: float) -> void:

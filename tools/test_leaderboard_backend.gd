@@ -95,6 +95,7 @@ func _run() -> void:
 	await _test_network(backend)
 	await _test_out_of_order(backend)
 	await _test_daily_reliability(backend)
+	await _test_identity_mismatch(backend)
 	_warn_local_mirror()
 	var restored := _restore_userdata()
 	_check("userdata_restored", restored, "snapshot_ok=%s" % _snap_ok)
@@ -163,6 +164,9 @@ func _reset(backend) -> void:
 	_gs().match_mode = ""
 	_gs().practice_daily = false
 	_gs().active_challenge = {}
+	backend.auth.identity_mismatch = false
+	backend.auth.refresh_rejected = false
+	_gs().player_id = PLAYER_A
 	_install(backend, TOKEN_A, PLAYER_A)
 
 
@@ -413,7 +417,7 @@ func _test_daily_submission(backend) -> void:
 	var challenge: Dictionary = claim.get("challenge", {})
 	var started: Dictionary = await backend.start_daily_attempt(str(challenge.get("attempt_id", "")))
 	_gs().player_name = "reef"
-	_gs().player_id = PLAYER_B
+	_gs().player_id = PLAYER_A
 	_gs().begin_claimed_daily(challenge)
 	_gs().record_run(27, 1, 1)
 	var quiet := await _wait_quiet(backend)
@@ -430,7 +434,7 @@ func _test_daily_submission(backend) -> void:
 		and int(finalize.get("json", {}).get("p_score", 0)) == 27
 		and str(finalize.get("json", {}).get("p_display_name", "")) == "REEF"
 		and str(finalize.get("uid", "")) == PLAYER_A
-		and str(finalize.get("uid", "")) != _gs().player_id
+		and str(finalize.get("uid", "")) == _gs().player_id
 		and _keys_exact(listed, ["p_period"])
 		and int(mock.count_scores(PLAYER_A, "daily")) == 1
 		and int(mock.count_scores(PLAYER_B, "daily")) == 0,
@@ -481,7 +485,7 @@ func _test_unlimited_submission(backend) -> void:
 	await _reset(backend)
 	mock.now_unix = DailyChallengeScript.unix_utc(2026, 10, 21, 0, 12)
 	_gs().player_name = "longname"
-	_gs().player_id = PLAYER_B
+	_gs().player_id = PLAYER_A
 	_gs().start_match(_gs().MODE_UNLIMITED)
 	_gs().record_run(40, 1, 1)
 	if not await _wait_quiet(backend):
@@ -1220,6 +1224,90 @@ func _claim_and_start(backend) -> Dictionary:
 		"challenge": claim.get("challenge", {}),
 		"started": started,
 	}
+
+
+func _test_identity_mismatch(backend) -> void:
+	await _reset(backend)
+	var secret := "refresh-mismatch-secret"
+	backend.auth.access_token = TOKEN_A
+	backend.auth.refresh_token = secret
+	backend.auth.user_id = PLAYER_A
+	backend.auth.expires_at = int(Time.get_unix_time_from_system()) + 7200
+	backend.auth.identity_mismatch = false
+	var saved: bool = backend.auth.save_session()
+	_gs().player_id = PLAYER_B
+	_gs().daily_attempt_challenge = "challenge-keep"
+	_gs().daily_attempt_used = 2
+	_gs().remember_pending_finalize("attempt-keep", 15, "REEF")
+	var matched: bool = backend._loaded_identity_matches()
+	var before_bytes := PackedByteArray()
+	if FileAccess.file_exists("user://supabase_session.cfg"):
+		before_bytes = FileAccess.get_file_as_bytes("user://supabase_session.cfg")
+	mock.requests.clear()
+	var claim: Dictionary = await backend.claim_daily_attempt()
+	var started: Dictionary = await backend.start_daily_attempt("attempt-keep")
+	await backend.finalize_daily_attempt("attempt-keep", 15, "REEF")
+	await backend.submit_unlimited_score(40, "REEF")
+	backend.upload_ghost_run(RefCounted.new())
+	_gs().mission_board = {
+		"ok": true,
+		"slots": [{"slot": "easy", "complete": true, "claimed": false}],
+	}
+	backend._mission_claim_blocked = ""
+	await backend.claim_daily_mission("easy")
+	var quiet: bool = await _wait_quiet(backend)
+	var after_bytes := PackedByteArray()
+	if FileAccess.file_exists("user://supabase_session.cfg"):
+		after_bytes = FileAccess.get_file_as_bytes("user://supabase_session.cfg")
+	_gs().start_match(_gs().MODE_UNLIMITED)
+	var offline: bool = (
+		not matched
+		and backend.auth.identity_mismatch
+		and not backend.has_session()
+		and saved
+		and quiet
+		and not bool(claim.get("ok", false))
+		and not bool(started.get("started", false))
+		and _count_url("/claim_daily_attempt") == 0
+		and _count_url("/start_daily_attempt") == 0
+		and _count_url("/finalize_daily_attempt") == 0
+		and _count_url("/submit_leaderboard_score") == 0
+		and _count_url("/auth/v1/token") == 0
+		and _count_url("/auth/v1/signup") == 0
+		and _count_url("mission") == 0
+		and _gs().player_id == PLAYER_B
+		and int(_gs().daily_attempt_used) == 2
+		and _gs().pending_finalize_attempt == "attempt-keep"
+		and backend.auth.refresh_token == secret
+		and before_bytes == after_bytes
+		and _gs().match_mode == _gs().MODE_UNLIMITED
+		and int(_gs().course_seed) != 0
+	)
+	_check("identity_mismatch_blocks_online", offline, "matched=%s session=%s claims=%d finalizes=%d id=%s" % [
+		matched, backend.has_session(), _count_url("/claim_daily_attempt"), _count_url("/finalize_daily_attempt"), _gs().player_id,
+	])
+	await _reset(backend)
+	backend.auth.access_token = ""
+	backend.auth.refresh_token = secret
+	backend.auth.user_id = PLAYER_A
+	backend.auth.identity_mismatch = false
+	var planted: bool = backend.auth.save_session()
+	mock.session_uid = PLAYER_B
+	mock.requests.clear()
+	var refreshed: bool = await backend._refresh_session()
+	var foreign_blocked: bool = (
+		planted
+		and not refreshed
+		and backend.auth.identity_mismatch
+		and not backend.has_session()
+		and backend.auth.user_id == PLAYER_A
+		and backend.auth.refresh_token == secret
+		and _gs().player_id == PLAYER_A
+		and _count_url("/auth/v1/signup") == 0
+	)
+	_check("identity_mismatch_refresh_keeps_file", foreign_blocked, "refreshed=%s uid=%s profile=%s" % [
+		refreshed, backend.auth.user_id, _gs().player_id,
+	])
 
 
 func _warn_local_mirror() -> void:

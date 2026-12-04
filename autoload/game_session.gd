@@ -47,6 +47,14 @@ var last_alive_at_death: int = 99
 var _save_batch := 0
 var _save_coalesced := false
 var _save_dirty := false
+var _save_busy := false
+var _profile_hold := false
+var _profile_hold_reason := ""
+var _profile_hold_logged := false
+var _profile_hold_notice_shown := false
+var _profile_source := ""
+var _disk_cfg: ConfigFile
+var _profile_store
 var _swim_hold := false
 var _swim_flush_msec := 0
 var save_writes := 0
@@ -74,6 +82,7 @@ const ReferralRulesScript := preload("res://scripts/share/referral_rules.gd")
 const DailyMissionsScript := preload("res://scripts/daily_missions.gd")
 const ReferralLinksScript := preload("res://scripts/share/referral_links.gd")
 const ConfigScript := preload("res://scripts/backend/supabase_config.gd")
+const StoreScript := preload("res://scripts/atomic_config_store.gd")
 const SAVE_PATH := "user://reefrun.cfg"
 # iPhone 14/15/16 logical points. Editor play only; exported desktop stays 540x960.
 const EDITOR_PREVIEW_SIZE := Vector2i(393, 852)
@@ -91,7 +100,9 @@ func _ready() -> void:
 		CourseBuilderScript.validate_determinism(827361)
 		CourseBuilderScript.validate_determinism(1)
 	_load()
-	if _ensure_player_id():
+	if _profile_hold:
+		_log_profile_hold()
+	elif _ensure_player_id():
 		_save()
 	var incoming := ReferralLinksScript.capture()
 	if incoming != "":
@@ -445,6 +456,8 @@ func owns_fish(index: int) -> bool:
 
 
 func buy_fish(index: int) -> bool:
+	if _profile_hold:
+		return false
 	if index < 0 or index >= RR.FISH_IDS.size():
 		return false
 	if owns_fish(index):
@@ -516,6 +529,8 @@ func _notification(what: int) -> void:
 
 
 func buy_hat(index: int) -> bool:
+	if _profile_hold:
+		return false
 	if index < 0 or index >= RR.HAT_COUNT:
 		return false
 	if owns_hat(index):
@@ -558,14 +573,34 @@ func is_local_player_id(id: String = "") -> bool:
 	return check.is_empty() or check.begins_with("local_")
 
 
+func has_established_supabase_id() -> bool:
+	var id := player_id.strip_edges()
+	return id != "" and not id.begins_with("local_")
+
+
+func profile_save_blocked() -> bool:
+	return _profile_hold
+
+
+func claim_profile_hold_notice() -> String:
+	if not _profile_hold or _profile_hold_notice_shown:
+		return ""
+	_profile_hold_notice_shown = true
+	return "SAVE NOT READ"
+
+
 func adopt_supabase_id(id: String) -> bool:
 	var uid := id.strip_edges()
 	if uid.is_empty() or uid.begins_with("local_"):
 		return false
-	var previous := player_id
+	var previous := player_id.strip_edges()
+	# An established account keeps its id, its life cache, and its pending scores.
+	if previous != "" and not previous.begins_with("local_") and previous != uid:
+		push_error("[auth] kept established player id")
+		return false
 	player_id = uid
-	# The attempt floor belongs to one account. Another login must not inherit it.
-	if previous != "" and previous != uid:
+	# A local placeholder is not an account. Its attempt floor does not carry over.
+	if previous.begins_with("local_") and previous != uid:
 		daily_attempt_challenge = ""
 		daily_attempt_used = 0
 		daily_attempt_resets_unix = 0
@@ -883,10 +918,40 @@ func _sort_board(board: Array) -> void:
 	)
 
 
-func _load() -> void:
-	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) != OK:
+func _profile_files():
+	if _profile_store == null:
+		_profile_store = StoreScript.new()
+	return _profile_store
+
+
+func _log_profile_hold() -> void:
+	if _profile_hold_logged:
 		return
+	_profile_hold_logged = true
+	push_error("[save] profile hold reason=%s" % _profile_hold_reason)
+
+
+func _load() -> void:
+	var found: Dictionary = _profile_files().recover(SAVE_PATH, Callable(StoreScript, "profile_verdict"))
+	_profile_hold = bool(found.get("blocked", false))
+	_profile_hold_reason = str(found.get("reason", ""))
+	_profile_source = str(found.get("source", ""))
+	if _profile_hold:
+		_log_profile_hold()
+		return
+	if not bool(found.get("ok", false)):
+		_disk_cfg = ConfigFile.new()
+		_profile_source = "new_install"
+		return
+	var cfg: ConfigFile = found.get("cfg", null)
+	if cfg == null:
+		_profile_hold = true
+		_profile_hold_reason = "unrecoverable"
+		_log_profile_hold()
+		return
+	_disk_cfg = cfg
+	if _profile_source != "primary" and _profile_source != "":
+		push_warning("[save] profile recovered source=%s" % _profile_source)
 	fish_index = int(cfg.get_value("player", "fish", 0))
 	owned_fish = PackedInt32Array()
 	var raw_fish: Variant = cfg.get_value("player", "owned_fish", PackedInt32Array())
@@ -965,24 +1030,47 @@ func end_save_batch() -> void:
 func _save() -> void:
 	# Death records the ghost, the mission, and the score together. One write
 	# replaces the three full saves that used to land on the same frame.
+	if _profile_hold:
+		_save_dirty = true
+		_log_profile_hold()
+		return
 	if _save_batch > 0:
 		_save_coalesced = true
 		_save_dirty = true
 		return
+	if _save_busy:
+		_save_dirty = true
+		_save_coalesced = true
+		return
+	_save_busy = true
+	var cfg := _build_profile_cfg()
+	var err: Error = _profile_files().commit(SAVE_PATH, cfg, Callable(StoreScript, "profile_verdict"))
+	_save_busy = false
+	if err != OK:
+		_save_dirty = true
+		push_warning("[save] profile write failed code=%d" % err)
+		return
 	_save_dirty = false
 	save_writes += 1
-	var cfg := ConfigFile.new()
+	_disk_cfg = cfg
+	_profile_source = "primary"
+	if _save_coalesced:
+		_save_coalesced = false
+		_save()
+
+
+func _build_profile_cfg() -> ConfigFile:
+	# Start from the file we loaded so unknown keys survive the next write.
+	var cfg := StoreScript.copy_config(_disk_cfg)
 	cfg.set_value("player", "fish", fish_index)
 	cfg.set_value("player", "owned_fish", owned_fish)
 	cfg.set_value("player", "name", player_name)
 	var id_to_store := player_id
-	if id_to_store.is_empty():
-		var prev := ConfigFile.new()
-		if prev.load(SAVE_PATH) == OK:
-			var existing := str(prev.get_value("player", "player_id", ""))
-			if not existing.is_empty() and not existing.begins_with("local_"):
-				id_to_store = existing
-				player_id = existing
+	if id_to_store.is_empty() and _disk_cfg != null:
+		var existing := str(_disk_cfg.get_value("player", "player_id", ""))
+		if not existing.is_empty() and not existing.begins_with("local_"):
+			id_to_store = existing
+			player_id = existing
 	cfg.set_value("player", "player_id", id_to_store)
 	cfg.set_value("player", "coins", coins)
 	cfg.set_value("player", "hat", hat_index)
@@ -1016,7 +1104,9 @@ func _save() -> void:
 	cfg.set_value("missions", "pending", JSON.stringify(pending_mission_runs))
 	cfg.set_value("missions", "applied", applied_mission_reward_coins)
 	cfg.set_value("missions", "board", JSON.stringify(mission_board))
-	cfg.save(SAVE_PATH)
+	cfg.set_value("meta", "schema", StoreScript.SCHEMA_VERSION)
+	cfg.set_value("meta", "generation", StoreScript.generation_of(_disk_cfg) + 1)
+	return cfg
 
 
 func remember_referral_code(code: String) -> bool:

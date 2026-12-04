@@ -31,3 +31,11 @@ profile_base64.txt
 .mono/
 data_*/
 mono_crash.*.json
+
+# Player profiles and auth sessions. Never commit these.
+reefrun.cfg
+supabase_session.cfg
+*.cfg.bak
+*.cfg.tmp
+*.cfg.holding
+*.cfg.damaged
