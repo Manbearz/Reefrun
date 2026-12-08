@@ -36,6 +36,8 @@ func _run() -> void:
 	var generic_missing: Dictionary = AccountDeletion.server_plan("verified_missing", "user-a", receipt, "", false)
 	var matched_missing: Dictionary = AccountDeletion.server_plan("verified_missing", "user-a", receipt, "user-a", true)
 	var expired: Dictionary = AccountDeletion.server_plan("expired", "", receipt, "user-a", true)
+	var cleared: Dictionary = AccountDeletion.server_plan("expired", "", receipt, "", true)
+	var new_session: Dictionary = AccountDeletion.server_plan("valid", "user-b", receipt, "", true)
 	var forged: Dictionary = AccountDeletion.server_plan("invalid", "user-a", receipt, "", false)
 	var pending_after_expiry: Dictionary = AccountDeletion.server_plan("absent", "", receipt, "user-a", false)
 	var short_key: Dictionary = AccountDeletion.server_plan("valid", "user-a", "abcd", "", false)
@@ -44,9 +46,17 @@ func _run() -> void:
 	failed = _check("missing_user_without_receipt_is_not_deletion", int(generic_missing.get("status", 0)) == 401 and not bool(generic_missing.get("deleted", true))) or failed
 	failed = _check("matching_receipt_recovers_a_deleted_user", bool(matched_missing.get("deleted", false)) and bool(matched_missing.get("already_deleted", false))) or failed
 	failed = _check("expired_token_recovers_from_the_receipt", int(expired.get("status", 0)) == 200 and bool(expired.get("deleted", false))) or failed
+	failed = _check("cleared_user_id_still_confirms", int(cleared.get("status", 0)) == 200 and str(cleared.get("action", "")) == "none") or failed
+	failed = _check("confirmed_hash_does_not_delete_a_new_account", str(new_session.get("action", "")) == "none" and bool(new_session.get("already_deleted", false))) or failed
+	failed = _check("recent_missing_receipt_keeps_the_device", not AccountDeletion.lapsed_receipt_releases_device(401, {"reason": "receipt_absent"}, AccountDeletion.PHASE_AMBIGUOUS, 1_000, 1_000 + 10 * 24 * 60 * 60)) or failed
+	failed = _check("aged_missing_receipt_releases_the_device", AccountDeletion.lapsed_receipt_releases_device(401, {"reason": "receipt_absent"}, AccountDeletion.PHASE_DELETING, 1_000, 1_000 + AccountDeletion.RECEIPT_RETENTION_SEC)) or failed
 	failed = _check("forged_token_without_receipt_is_rejected", int(forged.get("status", 0)) == 401 and not bool(forged.get("deleted", true))) or failed
 	failed = _check("expired_pending_receipt_finishes_the_same_account", str(pending_after_expiry.get("action", "")) == "finish_receipt" and str(pending_after_expiry.get("target_user", "")) == "user-a") or failed
 	failed = _check("short_receipt_is_rejected", int(short_key.get("status", 0)) == 400) or failed
+	var session_src := FileAccess.get_file_as_string("res://autoload/game_session.gd")
+	var function_src := FileAccess.get_file_as_string("res://supabase/functions/delete-account/index.ts")
+	failed = _check("receipt_uses_32_random_bytes", session_src.find("generate_random_bytes(32)") >= 0) or failed
+	failed = _check("confirmed_receipts_age_out_without_a_thirty_day_delete", function_src.find("30 * 24") < 0 and function_src.find("180 * 24 * 60 * 60") >= 0 and function_src.find("user_id: null") >= 0) or failed
 	var session := root.get_node("GameSession")
 	session.player_id = "11111111-1111-1111-1111-111111111111"
 	session.coins = 40

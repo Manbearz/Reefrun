@@ -454,9 +454,24 @@ func _test_failed_claim_not_completed() -> bool:
 	var missing: Dictionary = DailyAttemptScript.parse_claim({"ok": false, "status": 404, "error": "http_404"})
 	var offline: Dictionary = DailyAttemptScript.parse_claim({"ok": false, "status": 0, "error": "http_0"})
 	var status: Dictionary = DailyAttemptScript.parse_status({"ok": false, "status": 404, "error": "http_404"})
+	var incompatible: Dictionary = DailyAttemptScript.parse_claim({
+		"ok": true,
+		"status": 200,
+		"data": [{"compatible": false, "claimed": false, "already_used": false, "reason": "client_incompatible", "challenge_id": "daily:2026-10-12:cv1:pv1:lv5"}],
+	})
+	var paused: Dictionary = DailyAttemptScript.parse_claim({
+		"ok": true,
+		"status": 200,
+		"data": [{"compatible": false, "claimed": false, "already_used": false, "reason": "board_pending", "challenge_id": "daily:2026-10-12:cv1:pv1"}],
+	})
 	return (
 		not bool(missing.get("ok", true))
 		and not bool(missing.get("already_used", true))
+		and str(incompatible.get("error", "")) == "client_incompatible"
+		and str(paused.get("error", "")) == "board_pending"
+		and not bool(paused.get("already_used", true))
+		and not bool(incompatible.get("already_used", true))
+		and not bool(incompatible.get("ok", true))
 		and not bool(offline.get("already_used", true))
 		and not bool(status.get("attempted", true))
 		and not bool(status.get("ok", true))

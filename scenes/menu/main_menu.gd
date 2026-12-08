@@ -3442,6 +3442,12 @@ func _claim_daily_life(backend) -> bool:
 			str(bool(claim.get("already_used", false))),
 			str(claim.get("error", "")),
 		])
+		if str(claim.get("error", "")) == "client_incompatible" or str(claim.get("error", "")) == "board_pending":
+			if GameSession.pending_daily_phase() != "start":
+				GameSession.abandon_failed_claim()
+			_release_daily_request(backend, true)
+			_set_mode_note("DAILY PAUSED" if str(claim.get("error", "")) == "board_pending" else "UPDATE REQUIRED")
+			return false
 		if str(claim.get("error", "")) == "already_finalized":
 			_release_daily_request(backend, false)
 			_set_mode_note("")

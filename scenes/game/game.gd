@@ -1289,7 +1289,7 @@ func _persist_death_result() -> void:
 	if _mission_track:
 		GameSession.remember_mission_run(_mission_run_id, score, int(_mission_seconds), _run_coins, _mission_dive_facts())
 	_death_log("missions", started)
-	GameSession.record_run(score, _death_persist_rank, _death_persist_remaining)
+	GameSession.record_run(score, _death_persist_rank, _death_persist_remaining, true, _mission_run_id if _mission_track else "")
 	_death_log("record", started)
 	GameSession.end_save_batch()
 	_death_log("save", started)
@@ -1308,7 +1308,7 @@ func _flush_captured_death() -> void:
 	GameSession.begin_save_batch()
 	if _mission_track:
 		GameSession.stage_mission_run(_mission_run_id, score, int(_mission_seconds), _run_coins, _mission_dive_facts())
-	GameSession.record_run(score, _death_persist_rank, _death_persist_remaining, false)
+	GameSession.record_run(score, _death_persist_rank, _death_persist_remaining, false, _mission_run_id if _mission_track else "")
 	GameSession.end_save_batch()
 	_death_flush_usec = Time.get_ticks_usec() - started
 

@@ -163,6 +163,8 @@ func _reset(backend) -> void:
 	backend._finalize_confirmed = {}
 	_gs().pending_unlimited_score = 0
 	_gs().pending_unlimited_name = ""
+	_gs().pending_unlimited_run_id = ""
+	_gs().pending_unlimited_terminal = false
 	_gs().match_mode = ""
 	_gs().practice_daily = false
 	_gs().active_challenge = {}
@@ -377,6 +379,19 @@ func _test_contract() -> void:
 		and split.find("grant execute on function public.get_leaderboard(text) to authenticated") >= 0
 		and split.find("security definer") >= 0
 	)
+	var migration := _sql("res://tools/supabase/production_release_migration.sql")
+	var migration_submit := _between(migration, "function public.submit_leaderboard_score", "function public.get_leaderboard")
+	_check(
+		"unlimited_window_is_one_day_of_pipes",
+		DailyChallengeScript.unlimited_score_cap() == 57601
+		and migration_submit.find("57601") >= 0
+		and migration_submit.find("p_run_id") >= 0
+		and migration_submit.find("mission run not recorded") >= 0
+		and migration_submit.find("2000000000") < 0
+		and migration_submit.find("'weekly'") >= 0
+		and migration_submit.find("'monthly'") >= 0
+		and migration_submit.find("timezone('utc'") >= 0
+	)
 	_check(
 		"contract_identity_is_auth_uid",
 		finalize_body.find("auth.uid()") >= 0
@@ -542,6 +557,15 @@ func _test_unlimited_submission(backend) -> void:
 		and int(mock.score_of(PLAYER_A, "weekly")) == 55
 		and int(mock.score_of(PLAYER_A, "monthly")) == 55,
 		"lower=%s mid_week=%s mid_month=%s stored=%s" % [str(lower.get("json", {})), mid_week, mid_month, mock.score_of(PLAYER_A, "weekly")]
+	)
+	await backend.submit_unlimited_score(70, "EEL", "run-12345678")
+	var named := _request("/submit_leaderboard_score")
+	_check(
+		"unlimited_submit_sends_the_run_id",
+		_keys_exact(named, ["p_score", "p_display_name", "p_run_id"])
+		and str(named.get("json", {}).get("p_run_id", "")) == "run-12345678"
+		and int(named.get("json", {}).get("p_score", 0)) == 70,
+		str(named.get("json", {}))
 	)
 
 

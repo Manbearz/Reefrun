@@ -51,6 +51,17 @@ static func daily_score_cap(elapsed_sec: float) -> int:
 	return int(floor(elapsed_sec / RR.PIPE_INTERVAL)) + 1
 
 
+# The mission recorder already refuses a run whose client-reported duration
+# exceeds one day. Unlimited leaderboard rows use that same window, converted
+# through the real pipe interval. Dive time pauses the scroll, so it cannot
+# raise this pipe count. This is not a server-witnessed clock.
+const UNLIMITED_WINDOW_SEC := 86400
+
+
+static func unlimited_score_cap() -> int:
+	return daily_score_cap(float(UNLIMITED_WINDOW_SEC))
+
+
 static func daily_score_allowed(score: int, elapsed_sec: float) -> bool:
 	return score >= 0 and score <= daily_score_cap(elapsed_sec)
 

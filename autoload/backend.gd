@@ -323,6 +323,14 @@ func delete_account() -> Dictionary:
 	)
 	var body: Dictionary = result.get("data", {}) if typeof(result.get("data", null)) == TYPE_DICTIONARY else {}
 	var decision := AccountDeletion.decide(int(result.get("status", 0)), body, _is_transport_failure(result))
+	if AccountDeletion.lapsed_receipt_releases_device(
+		int(result.get("status", 0)),
+		body,
+		GameSession.account_deletion_phase,
+		GameSession.account_deletion_started_unix,
+		int(Time.get_unix_time_from_system())
+	):
+		decision = AccountDeletion.CONFIRMED
 	out.recorded = GameSession.record_account_deletion_decision(decision)
 	out.decision = decision
 	out.phase = GameSession.account_deletion_phase
@@ -362,7 +370,10 @@ func claim_daily_attempt() -> Dictionary:
 		var result: Dictionary = await _authed_request(
 			"POST",
 			_leaderboards.claim_url(),
-			JSON.stringify({"p_idempotency_key": key}),
+			JSON.stringify({
+				"p_idempotency_key": key,
+				"p_layout_version": DailyChallengeScript.current_layout_version(),
+			}),
 			false,
 			false
 		)
@@ -671,9 +682,9 @@ func upload_ghost_run(run) -> void:
 	call_deferred("_flush_uploads")
 
 
-# ghost_runs has no client run id and no unique replay key. A lost insert
-# response cannot be retried without risking a second row. Phase 3 needs an
-# idempotency key before a lost response can be posted again.
+# submit_ghost_run is idempotent on player_id and client_run_id.
+# The same payload is acknowledged again. A different payload is terminal.
+# Rows already marked terminal or unacked are not posted again.
 func classify_ghost_upload(result: Dictionary) -> String:
 	var status := int(result.get("status", 0))
 	if status >= 200 and status < 300 and bool(result.get("ok", false)):
@@ -1051,15 +1062,23 @@ func _prefetch_challenge_ghosts() -> void:
 	var now := int(Time.get_unix_time_from_system())
 	if not DailyChallengeScript.should_download_ghosts(_ghost_cache, key, now):
 		return
-	var cid := str(_challenge.get("challenge_id", "")).uri_encode()
-	var player := str(auth.user_id).uri_encode()
-	var url := (
-		ConfigScript.project_url()
-		+ "/rest/v1/ghost_runs?select=id,player_id,challenge_id,course_seed,display_name,fish_id,hat_id,flap_ticks,death_tick,score,physics_version,course_version"
-		+ "&challenge_id=eq.%s&course_seed=eq.%d&course_version=eq.%d&physics_version=eq.%d&player_id=neq.%s&order=created_at.desc&limit=%d"
-		% [cid, int(_challenge.get("course_seed", 0)), RR.COURSE_VERSION, RR.PHYSICS_VERSION, player, RR.GHOST_COUNT]
+	var layout_version := int(_challenge.get("dive_layout_version", 0))
+	var cid := str(_challenge.get("challenge_id", ""))
+	if cid.ends_with(":lv5"):
+		layout_version = DailyChallengeScript.current_layout_version()
+	var result: Dictionary = await _authed_request(
+		"POST",
+		ConfigScript.project_url() + "/rest/v1/rpc/get_ghost_runs",
+		JSON.stringify({
+			"p_challenge_id": cid,
+			"p_course_seed": int(_challenge.get("course_seed", 0)),
+			"p_course_version": RR.COURSE_VERSION,
+			"p_physics_version": RR.PHYSICS_VERSION,
+			"p_layout_version": layout_version,
+		}),
+		false,
+		true
 	)
-	var result: Dictionary = await _authed_request("GET", url, "", false, true)
 	if result.ok and result.data is Array:
 		DailyChallengeScript.remember_ghosts(_ghost_cache, key, result.data, int(Time.get_unix_time_from_system()))
 		_roster.erase(key)
@@ -1234,27 +1253,36 @@ func _upload_ghost_row(row: Dictionary) -> String:
 		return "terminal:player_mismatch"
 	if int(replay.score) != int(row.get("score", -1)) or int(replay.course_seed) != int(row.get("course_seed", -1)):
 		return "terminal:replay_mismatch"
+	var challenge_id := str(replay.challenge_id)
+	var layout_version := DailyChallengeScript.current_layout_version() if challenge_id.ends_with(":lv5") else 0
 	var body := {
-		"player_id": auth.user_id,
-		"challenge_id": replay.challenge_id,
-		"course_seed": replay.course_seed,
-		"display_name": replay.label(),
-		"fish_id": replay.fish_id,
-		"hat_id": replay.hat_id,
-		"flap_ticks": _ticks_array(replay.legacy_flap_ticks() if replay.has_method("legacy_flap_ticks") else replay.flap_ticks),
-		"death_tick": replay.death_tick,
-		"score": replay.score,
-		"physics_version": replay.physics_version,
-		"course_version": replay.course_version,
+		"p_client_run_id": str(replay.run_id),
+		"p_challenge_id": challenge_id,
+		"p_course_seed": int(replay.course_seed),
+		"p_course_version": int(replay.course_version),
+		"p_physics_version": int(replay.physics_version),
+		"p_layout_version": layout_version,
+		"p_display_name": replay.label(),
+		"p_fish_id": int(replay.fish_id),
+		"p_hat_id": int(replay.hat_id),
+		"p_flap_ticks": _ticks_array(replay.legacy_flap_ticks() if replay.has_method("legacy_flap_ticks") else replay.flap_ticks),
+		"p_death_tick": int(replay.death_tick),
+		"p_score": int(replay.score),
 	}
 	var result: Dictionary = await _authed_request(
 		"POST",
-		ConfigScript.project_url() + "/rest/v1/ghost_runs",
+		ConfigScript.project_url() + "/rest/v1/rpc/submit_ghost_run",
 		JSON.stringify(body),
 		true,
 		true,
 		false
 	)
+	var payload: Dictionary = result.get("data", {}) if typeof(result.get("data", null)) == TYPE_DICTIONARY else {}
+	if bool(result.get("ok", false)) and not bool(payload.get("ok", true)):
+		var reason := str(payload.get("reason", ""))
+		if reason == "rate_limited":
+			return "retry"
+		return "terminal:%s" % reason
 	var kind := classify_ghost_upload(result)
 	if kind == "auth":
 		await _restore_finalize_session()
@@ -1442,27 +1470,40 @@ func _set_daily_submit_error(reason: String) -> void:
 	push_warning("[rpc] finalize_daily_attempt not stored: %s" % clean)
 
 
-func submit_unlimited_score(score: int, display_name: String) -> void:
+func submit_unlimited_score(score: int, display_name: String, run_id: String = "") -> void:
 	if score <= 0:
 		return
 	var clean_name := display_name.strip_edges().substr(0, 7)
 	if clean_name == "":
 		clean_name = "YOU"
+	if score > DailyChallengeScript.unlimited_score_cap():
+		if GameSession.has_method("mark_pending_unlimited_terminal"):
+			GameSession.mark_pending_unlimited_terminal()
+		_log_rpc("submit_leaderboard_score", {"ok": false, "status": 400, "error": "score out of range"})
+		return
 	if not is_configured() or not has_session():
 		_log_rpc("submit_leaderboard_score", {"ok": false, "status": 0, "error": "no_session"})
 		return
+	var payload := {
+		"p_score": score,
+		"p_display_name": clean_name,
+	}
+	var clean_run := run_id.strip_edges()
+	if clean_run != "":
+		payload["p_run_id"] = clean_run
 	var result: Dictionary = await _authed_request(
 		"POST",
 		_leaderboards.submit_url(),
-		JSON.stringify({
-			"p_score": score,
-			"p_display_name": clean_name,
-		}),
+		JSON.stringify(payload),
 		true,
 		false
 	)
 	_log_rpc("submit_leaderboard_score", result)
 	if not bool(result.get("ok", false)):
+		var detail := JSON.stringify(result).to_lower()
+		if detail.find("score out of range") >= 0 or detail.find("score exceeds recorded run") >= 0:
+			if GameSession.has_method("mark_pending_unlimited_terminal"):
+				GameSession.mark_pending_unlimited_terminal()
 		return
 	if GameSession.has_method("clear_pending_unlimited_if"):
 		GameSession.clear_pending_unlimited_if(score)
@@ -1645,10 +1686,13 @@ func _retry_pending_unlimited() -> void:
 		return
 	if not is_configured() or not has_session():
 		return
-	await submit_unlimited_score(
-		int(GameSession.pending_unlimited_score),
-		str(GameSession.pending_unlimited_name)
-	)
+	var score := int(GameSession.pending_unlimited_score)
+	var run_id := str(GameSession.get("pending_unlimited_run_id")).strip_edges()
+	# A score the mission recorder can store has to land in that log before
+	# the leaderboard row. The run itself already finished offline.
+	if run_id != "" and score <= DailyMissionsScript.MAX_PIPES_PER_RUN:
+		await flush_daily_missions()
+	await submit_unlimited_score(score, str(GameSession.pending_unlimited_name), run_id)
 
 
 func refresh_share_rewards() -> void:

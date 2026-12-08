@@ -36,6 +36,8 @@ var _reward_grants := {}
 var _reward_serial := 0
 var pending_unlimited_score: int = 0
 var pending_unlimited_name: String = ""
+var pending_unlimited_run_id: String = ""
+var pending_unlimited_terminal: bool = false
 var pending_claim_key: String = ""
 var pending_daily_start: Dictionary = {}
 var daily_attempt_challenge: String = ""
@@ -51,6 +53,7 @@ var mission_runs_refused: int = 0
 var pending_ghost_uploads: Array = []
 var account_deletion_phase: String = ""
 var account_deletion_receipt: String = ""
+var account_deletion_started_unix: int = 0
 var defer_new_account := false
 var account_deletion_notice: String = ""
 var applied_mission_reward_coins: int = 0
@@ -613,6 +616,8 @@ func begin_account_deletion() -> bool:
 		return false
 	if not AccountDeletion.receipt_key_valid(account_deletion_receipt):
 		account_deletion_receipt = _new_deletion_receipt()
+	if account_deletion_started_unix <= 0:
+		account_deletion_started_unix = int(Time.get_unix_time_from_system())
 	account_deletion_phase = AccountDeletion.PHASE_DELETING
 	account_deletion_notice = ""
 	_save()
@@ -666,6 +671,8 @@ func finish_confirmed_account_wipe() -> bool:
 	pending_finalizes = []
 	pending_unlimited_score = 0
 	pending_unlimited_name = ""
+	pending_unlimited_run_id = ""
+	pending_unlimited_terminal = false
 	pending_claim_key = ""
 	pending_daily_start = {}
 	daily_attempt_challenge = ""
@@ -684,14 +691,17 @@ func finish_confirmed_account_wipe() -> bool:
 	applied_mission_reward_coins = 0
 	mission_board = {}
 	last_score = 0
+	var started_unix := account_deletion_started_unix
 	account_deletion_phase = AccountDeletion.PHASE_NONE
 	account_deletion_notice = AccountDeletion.CONFIRMED
 	account_deletion_receipt = ""
+	account_deletion_started_unix = 0
 	defer_new_account = true
 	_disk_cfg = ConfigFile.new()
 	_save()
 	if _save_dirty:
 		account_deletion_phase = AccountDeletion.PHASE_WIPE
+		account_deletion_started_unix = started_unix
 		defer_new_account = true
 		return false
 	_erase_deleted_account_files()
@@ -958,7 +968,7 @@ func prepare_dive_test(test_seed: int) -> void:
 	}
 
 
-func record_run(score: int, rank: int, alive_at_death: int, upload: bool = true) -> void:
+func record_run(score: int, rank: int, alive_at_death: int, upload: bool = true, unlimited_run_id: String = "") -> void:
 	if practice_daily or DiveTestMode.engaged():
 		return
 	var signature := "%s|%d|%d|%d" % [_result_token(), score, rank, alive_at_death]
@@ -987,7 +997,7 @@ func record_run(score: int, rank: int, alive_at_death: int, upload: bool = true)
 		elif match_mode == MODE_DAILY:
 			push_warning("[rpc] finalize_daily_attempt status=0 error=no_attempt")
 		elif match_mode == MODE_UNLIMITED and score > 0:
-			remember_pending_unlimited(score, name)
+			remember_pending_unlimited(score, name, unlimited_run_id)
 	elif _save_dirty:
 		_save()
 	if upload:
@@ -1256,6 +1266,8 @@ func _load() -> void:
 		})
 	pending_unlimited_score = int(cfg.get_value("pending", "unlimited_score", 0))
 	pending_unlimited_name = str(cfg.get_value("pending", "unlimited_name", ""))
+	pending_unlimited_run_id = str(cfg.get_value("pending", "unlimited_run_id", "")).strip_edges()
+	pending_unlimited_terminal = bool(cfg.get_value("pending", "unlimited_terminal", false))
 	pending_claim_key = str(cfg.get_value("pending", "claim_key", "")).strip_edges()
 	pending_daily_start = _decode_json_dict(str(cfg.get_value("pending", "daily_start", "{}")))
 	daily_attempt_challenge = str(cfg.get_value("pending", "daily_challenge", "")).strip_edges()
@@ -1275,6 +1287,7 @@ func _load() -> void:
 	mission_board = _decode_json_dict(str(cfg.get_value("missions", "board", "{}")))
 	account_deletion_phase = str(cfg.get_value("account", "deletion_phase", "")).strip_edges()
 	account_deletion_receipt = str(cfg.get_value("account", "deletion_receipt", "")).strip_edges()
+	account_deletion_started_unix = int(cfg.get_value("account", "deletion_started", 0))
 	if int(mission_board.get("server_now", 0)) > 0:
 		mission_board["fetched_ticks"] = Time.get_ticks_msec()
 
@@ -1357,6 +1370,8 @@ func _build_profile_cfg() -> ConfigFile:
 	cfg.set_value("pending", "finalizes", JSON.stringify(pending_finalizes))
 	cfg.set_value("pending", "unlimited_score", pending_unlimited_score)
 	cfg.set_value("pending", "unlimited_name", pending_unlimited_name)
+	cfg.set_value("pending", "unlimited_run_id", pending_unlimited_run_id)
+	cfg.set_value("pending", "unlimited_terminal", pending_unlimited_terminal)
 	cfg.set_value("pending", "claim_key", pending_claim_key)
 	cfg.set_value("pending", "daily_start", JSON.stringify(pending_daily_start))
 	cfg.set_value("pending", "daily_challenge", daily_attempt_challenge)
@@ -1376,6 +1391,7 @@ func _build_profile_cfg() -> ConfigFile:
 	cfg.set_value("missions", "board", JSON.stringify(mission_board))
 	cfg.set_value("account", "deletion_phase", account_deletion_phase)
 	cfg.set_value("account", "deletion_receipt", account_deletion_receipt)
+	cfg.set_value("account", "deletion_started", account_deletion_started_unix)
 	cfg.set_value("meta", "schema", StoreScript.SCHEMA_VERSION)
 	cfg.set_value("meta", "generation", StoreScript.generation_of(_disk_cfg) + 1)
 	return cfg
@@ -1821,14 +1837,23 @@ func _finalize_row(id: String, score: int, player_label: String, source: Diction
 
 
 func has_pending_unlimited() -> bool:
-	return pending_unlimited_score > 0
+	return pending_unlimited_score > 0 and not pending_unlimited_terminal
 
 
-func remember_pending_unlimited(score: int, player_label: String) -> void:
+func remember_pending_unlimited(score: int, player_label: String, run_id: String = "") -> void:
 	if score <= 0 or score < pending_unlimited_score:
 		return
 	pending_unlimited_score = score
 	pending_unlimited_name = player_label
+	pending_unlimited_run_id = run_id.strip_edges()
+	pending_unlimited_terminal = false
+	_save()
+
+
+func mark_pending_unlimited_terminal() -> void:
+	if pending_unlimited_score <= 0 or pending_unlimited_terminal:
+		return
+	pending_unlimited_terminal = true
 	_save()
 
 
@@ -1837,6 +1862,8 @@ func clear_pending_unlimited_if(score: int) -> void:
 		return
 	pending_unlimited_score = 0
 	pending_unlimited_name = ""
+	pending_unlimited_run_id = ""
+	pending_unlimited_terminal = false
 	_save()
 
 

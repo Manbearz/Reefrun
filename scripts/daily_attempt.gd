@@ -276,6 +276,11 @@ static func parse_claim(result: Dictionary) -> Dictionary:
 	if row.is_empty():
 		out.error = "empty_payload"
 		return out
+	if row.has("compatible") and not _flag(row, "compatible"):
+		out.error = "board_pending" if str(row.get("reason", "")) == "board_pending" else "client_incompatible"
+		out.already_used = false
+		out.resets_at_unix = _unix(row, "resets_unix", "resets_at")
+		return out
 	out.resets_at_unix = _unix(row, "resets_unix", "resets_at")
 	out.already_used = _flag(row, "already_used")
 	out.idempotent_replay = _flag(row, "idempotent_replay")
@@ -413,6 +418,11 @@ static func parse_start(result: Dictionary) -> Dictionary:
 	out.ok = true
 	out.already_started = _flag(row, "already_started")
 	out.started = _flag(row, "started") and not out.already_started
+	if str(row.get("reason", "")) == "obsolete_unstarted":
+		out.ok = false
+		out.started = false
+		out.already_started = false
+		out.error = "obsolete_attempt"
 	_copy_attempt_counts(row, out)
 	if not row.has("attempts_remaining") and out.already_started:
 		out["attempts_remaining"] = 0

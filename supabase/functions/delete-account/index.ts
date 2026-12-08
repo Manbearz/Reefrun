@@ -11,8 +11,9 @@
 // decision table covered by tools/test_account_deletion.gd. Keep the branches
 // below aligned with it.
 //
-// The receipt table is described in tools/supabase/release_migration_draft.sql.
-// Do not create it until the live foreign-key diagnostics are reviewed.
+// The receipt table is created by tools/supabase/production_release_migration.sql.
+// Confirmed rows keep the hash and clear user_id. Hashes older than 180 days
+// are deleted. Unconfirmed rows are not deleted on a timer.
 
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 
@@ -34,6 +35,11 @@ const json = (body: Record<string, unknown>, status = 200): Response =>
 
 const receiptKeyValid = (key: string): boolean => /^[0-9a-f]{64}$/.test(key);
 
+const sha256Hex = async (text: string): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+};
+
 const serverPlan = (
   identity: IdentityKind,
   userId: string,
@@ -44,25 +50,34 @@ const serverPlan = (
   if (!receiptKeyValid(receiptKey)) {
     return { status: 400, deleted: false, alreadyDeleted: false, action: "none", targetUser: "" };
   }
-  const hasReceipt = receiptUser !== "";
+  const hasReceipt = receiptUser !== "" || receiptConfirmed;
   if (identity === "valid") {
-    if (hasReceipt && receiptUser !== userId) {
+    if (hasReceipt && receiptUser !== "" && receiptUser !== userId) {
       return { status: 403, deleted: false, alreadyDeleted: false, action: "none", targetUser: "" };
     }
     if (hasReceipt && receiptConfirmed) {
       return { status: 200, deleted: true, alreadyDeleted: true, action: "none", targetUser: userId };
     }
     if (hasReceipt) {
-      return { status: 200, deleted: true, alreadyDeleted: false, action: "finish_receipt", targetUser: userId };
+      return {
+        status: 200,
+        deleted: true,
+        alreadyDeleted: false,
+        action: "finish_receipt",
+        targetUser: receiptUser === "" ? userId : receiptUser,
+      };
     }
     return { status: 200, deleted: true, alreadyDeleted: false, action: "bind_and_delete", targetUser: userId };
   }
   if (identity === "verified_missing") {
+    if (hasReceipt && receiptConfirmed) {
+      return { status: 200, deleted: true, alreadyDeleted: true, action: "none", targetUser: "" };
+    }
     if (hasReceipt && receiptUser === userId) {
       return {
         status: 200,
         deleted: true,
-        alreadyDeleted: true,
+        alreadyDeleted: false,
         action: "finish_receipt",
         targetUser: userId,
       };
@@ -70,15 +85,9 @@ const serverPlan = (
     return { status: 401, deleted: false, alreadyDeleted: false, action: "none", targetUser: "" };
   }
   if (hasReceipt && receiptConfirmed) {
-    return {
-      status: 200,
-      deleted: true,
-      alreadyDeleted: true,
-      action: "none",
-      targetUser: receiptUser,
-    };
+    return { status: 200, deleted: true, alreadyDeleted: true, action: "none", targetUser: "" };
   }
-  if (hasReceipt) {
+  if (hasReceipt && receiptUser !== "") {
     return {
       status: 200,
       deleted: true,
@@ -163,10 +172,19 @@ Deno.serve(async (req: Request) => {
   const admin = createClient(url, service, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  const receiptHash = await sha256Hex(receiptKey);
+  const retentionCutoff = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000).toISOString();
+  const aged = await admin
+    .from("account_deletion_receipts")
+    .delete()
+    .lt("confirmed_at", retentionCutoff);
+  if (aged.error) {
+    return json({ ok: false, deleted: false, reason: "unavailable" }, 503);
+  }
   const existing = await admin
     .from("account_deletion_receipts")
     .select("user_id, confirmed_at")
-    .eq("receipt_key", receiptKey)
+    .eq("receipt_hash", receiptHash)
     .maybeSingle();
   if (existing.error) {
     return json({ ok: false, deleted: false, reason: "unavailable" }, 503);
@@ -176,11 +194,27 @@ Deno.serve(async (req: Request) => {
   const plan = serverPlan(identity.kind, identity.userId, receiptKey, receiptUser, receiptConfirmed);
   if (plan.action === "bind_and_delete") {
     const inserted = await admin.from("account_deletion_receipts").insert({
-      receipt_key: receiptKey,
+      receipt_hash: receiptHash,
       user_id: plan.targetUser,
     });
     if (inserted.error) {
-      return json({ ok: false, deleted: false, reason: "unavailable" }, 503);
+      if ((inserted.error.code ?? "") !== "23505") {
+        return json({ ok: false, deleted: false, reason: "unavailable" }, 503);
+      }
+      const raced = await admin
+        .from("account_deletion_receipts")
+        .select("user_id, confirmed_at")
+        .eq("receipt_hash", receiptHash)
+        .maybeSingle();
+      if (raced.error || !raced.data) {
+        return json({ ok: false, deleted: false, reason: "unavailable" }, 503);
+      }
+      if (raced.data.confirmed_at) {
+        return json({ ok: true, deleted: true, already_deleted: true });
+      }
+      if (raced.data.user_id !== plan.targetUser) {
+        return json({ ok: false, deleted: false, reason: "not_authenticated" }, 403);
+      }
     }
   }
   if (plan.action === "bind_and_delete" || plan.action === "finish_receipt") {
@@ -195,15 +229,15 @@ Deno.serve(async (req: Request) => {
     }
     const marked = await admin
       .from("account_deletion_receipts")
-      .update({ confirmed_at: new Date().toISOString() })
-      .eq("receipt_key", receiptKey)
-      .eq("user_id", plan.targetUser);
+      .update({ confirmed_at: new Date().toISOString(), user_id: null })
+      .eq("receipt_hash", receiptHash);
     if (marked.error) {
       return json({ ok: false, deleted: false, reason: "unavailable" }, 503);
     }
   }
   if (!plan.deleted) {
-    return json({ ok: false, deleted: false, reason: "not_authenticated" }, plan.status);
+    const reason = existing.data ? "not_authenticated" : "receipt_absent";
+    return json({ ok: false, deleted: false, reason }, plan.status);
   }
   return json({
     ok: true,
