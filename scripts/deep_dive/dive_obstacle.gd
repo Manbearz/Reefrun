@@ -16,6 +16,8 @@ var active := false
 var occupied := PackedInt32Array()
 var band_center := 0.0
 var band_half := 0.0
+var crown_y := 0.0
+var crown_ready := false
 var lethal := false
 
 var _sprites: Array[Sprite2D] = []
@@ -32,6 +34,7 @@ var _hit_token: Array[int] = []
 var _slot_armed: Array[bool] = []
 var _safe_lane := DeepDiveConfig.CENTER_LANE
 var _safe_span := 1
+var _fit := 1.0
 var _has_band := false
 var _drift_slot := -1
 var _gap_guard := 18.0
@@ -106,12 +109,14 @@ func present(spec: Dictionary) -> void:
 	hit_fish = Vector2(-1.0, -1.0)
 	hit_texel = Vector2i(-1, -1)
 	_safe_span = 1
+	_fit = clampf(float(spec.get("fit", 1.0)), 0.55, 1.0)
 	var window := DeepDiveConfig.lane_window(_safe_lane)
 	gap_x = window.x
 	gap_w = window.y
 	_passage = Vector2(-1.0, -1.0)
 	_passage_key = -99999.0
 	_passage_runs = 0
+	crown_ready = false
 	_hide_all()
 	# The course still schedules a jelly slot so later dives keep the same
 	# random stream. The picture and the hit are a mine.
@@ -132,6 +137,12 @@ func present(spec: Dictionary) -> void:
 	_seal()
 
 
+func crown_local() -> float:
+	if not crown_ready:
+		column_profile()
+	return crown_y
+
+
 func safe_lane() -> int:
 	return _safe_lane
 
@@ -143,6 +154,7 @@ func deactivate() -> void:
 	passed = true
 	occupied = PackedInt32Array()
 	_has_band = false
+	crown_ready = false
 	hit_slot = -1
 	hit_asset = ""
 	_passage = Vector2(-1.0, -1.0)
@@ -526,18 +538,35 @@ static func _mask(tex: Texture2D) -> Dictionary:
 		return _masks[path]
 	var image := tex.get_image()
 	if image == null:
-		return {"w": 1, "h": 1, "px": PackedByteArray([0]), "outline": PackedVector2Array(), "cell": 4, "cw": 1, "ch": 1, "coarse": PackedByteArray([0])}
+		return {"w": 1, "h": 1, "px": PackedByteArray([0]), "outline": PackedVector2Array(), "cell": 4, "cw": 1, "ch": 1, "coarse": PackedByteArray([0]), "complete": false}
 	if image.is_compressed():
 		image.decompress()
 	var w := maxi(image.get_width(), 1)
 	var h := maxi(image.get_height(), 1)
 	var bytes := PackedByteArray()
 	bytes.resize(w * h)
+	var col_top := PackedFloat32Array()
+	var col_bot := PackedFloat32Array()
+	col_top.resize(w)
+	col_bot.resize(w)
+	for x in w:
+		col_top[x] = 1.0
+		col_bot[x] = -1.0
 	if image != null:
 		for y in h:
 			var row := y * w
+			var py := float(y)
 			for x in w:
-				bytes[row + x] = 1 if image.get_pixel(x, y).a > ART_ALPHA else 0
+				var solid := image.get_pixel(x, y).a > ART_ALPHA
+				bytes[row + x] = 1 if solid else 0
+				if not solid:
+					continue
+				if col_top[x] > col_bot[x]:
+					col_top[x] = py
+					col_bot[x] = py
+				else:
+					col_top[x] = minf(col_top[x], py)
+					col_bot[x] = maxf(col_bot[x], py)
 	var cell := 4
 	var cw := maxi(int(ceil(float(w) / float(cell))), 1)
 	var ch := maxi(int(ceil(float(h) / float(cell))), 1)
@@ -565,7 +594,19 @@ static func _mask(tex: Texture2D) -> Dictionary:
 				edge = edge or bytes[maxi(y - cell, 0) * w + x] == 0 or bytes[mini(y + cell, h - 1) * w + x] == 0
 			if edge:
 				outline.append(Vector2(float(x) + float(cell) * 0.5, float(y) + float(cell) * 0.5))
-	var packed := {"w": w, "h": h, "px": bytes, "outline": outline, "cell": cell, "cw": cw, "ch": ch, "coarse": coarse}
+	var packed := {
+		"w": w,
+		"h": h,
+		"px": bytes,
+		"outline": outline,
+		"cell": cell,
+		"cw": cw,
+		"ch": ch,
+		"coarse": coarse,
+		"col_top": col_top,
+		"col_bot": col_bot,
+		"complete": true,
+	}
 	_masks[path] = packed
 	return packed
 
@@ -714,7 +755,7 @@ func _seat_lane(slot: int, id: String, lane: int, safe: int) -> void:
 	var half := _lane_half_room(lane, safe)
 	var wide := _bounds_width(tex, 1.0, rot)
 	# Fill the lane column. Scale stays uniform, so the picture is not stretched.
-	var scale := clampf((half * 2.0) / maxf(wide, 1.0), 0.28, 2.4)
+	var scale := clampf((half * 2.0) / maxf(wide, 1.0), 0.28, 2.4) * _fit
 	_show(slot, tex, Vector2(DeepDiveConfig.lane_center(lane), 0.0), Vector2.ONE * scale, flip, rot)
 
 
@@ -1063,6 +1104,206 @@ func _wood_edge(spr: Sprite2D, right: bool) -> float:
 			var wx := _pixel_local(spr, float(x), float(y)).x
 			edge = maxf(edge, wx) if right else minf(edge, wx)
 	return edge
+
+
+# Local y of opaque pixels whose x falls inside [x0, x1]. y grows downward.
+# Empty when nothing solid sits in that column. Used to time a lane change
+# against the art the fish actually has to cross.
+func opaque_column(x0: float, x1: float) -> Vector2:
+	var top := 100000.0
+	var bot := -100000.0
+	var any := false
+	var left := minf(x0, x1)
+	var right := maxf(x0, x1)
+	for spr in _sprites:
+		if not _solid_sprite(spr):
+			continue
+		var mask: Dictionary = _mask(spr.texture)
+		var w := int(mask["w"])
+		var h := int(mask["h"])
+		var bytes: PackedByteArray = mask["px"]
+		var step := 2
+		for y in range(0, h, step):
+			var row := y * w
+			for x in range(0, w, step):
+				if bytes[row + x] == 0:
+					continue
+				var local := _pixel_local(spr, float(x) + 0.5, float(y) + 0.5)
+				if local.x < left or local.x > right:
+					continue
+				any = true
+				top = minf(top, local.y)
+				bot = maxf(bot, local.y)
+	if not any:
+		return Vector2(1.0, -1.0)
+	return Vector2(top, bot)
+
+
+# World columns for generation. Every opaque texel is included: each texture
+# column's full pixel rectangle is transformed, so scale, rotation, and
+# mirroring can only enlarge the bound. Gameplay collision still tests pixels.
+func column_profile() -> Dictionary:
+	var bucket := 4.0
+	var origin := 8
+	var count := int(ceil(RR.VIEW_W / bucket)) + origin + 8
+	var top := PackedFloat32Array()
+	var bot := PackedFloat32Array()
+	top.resize(count)
+	bot.resize(count)
+	for i in count:
+		top[i] = 1.0
+		bot[i] = -1.0
+	var complete := true
+	for spr in _sprites:
+		if not _solid_sprite(spr):
+			continue
+		var mask: Dictionary = _mask(spr.texture)
+		if not bool(mask.get("complete", false)):
+			complete = false
+			continue
+		var tops: PackedFloat32Array = mask["col_top"]
+		var bots: PackedFloat32Array = mask["col_bot"]
+		var w := mini(int(mask["w"]), tops.size())
+		for x in w:
+			if tops[x] > bots[x]:
+				continue
+			var x0 := float(x)
+			var y0 := tops[x]
+			var x1 := x0 + 1.0
+			var y1 := bots[x] + 1.0
+			var c0 := _pixel_local(spr, x0, y0)
+			var c1 := _pixel_local(spr, x1, y0)
+			var c2 := _pixel_local(spr, x0, y1)
+			var c3 := _pixel_local(spr, x1, y1)
+			var min_x := minf(minf(c0.x, c1.x), minf(c2.x, c3.x))
+			var max_x := maxf(maxf(c0.x, c1.x), maxf(c2.x, c3.x))
+			var min_y := minf(minf(c0.y, c1.y), minf(c2.y, c3.y))
+			var max_y := maxf(maxf(c0.y, c1.y), maxf(c2.y, c3.y))
+			var i0 := clampi(int(floor(min_x / bucket)) + origin, 0, count - 1)
+			var i1 := clampi(int(floor(max_x / bucket)) + origin, 0, count - 1)
+			for i in range(mini(i0, i1), maxi(i0, i1) + 1):
+				if top[i] > bot[i]:
+					top[i] = min_y
+					bot[i] = max_y
+				else:
+					top[i] = minf(top[i], min_y)
+					bot[i] = maxf(bot[i], max_y)
+	if not complete:
+		var half := maxf(band_half, 8.0)
+		for i in count:
+			top[i] = band_center - half
+			bot[i] = band_center + half
+	var crown := 1.0
+	var saw := false
+	for i in count:
+		if top[i] > bot[i]:
+			continue
+		if not saw or top[i] < crown:
+			crown = top[i]
+			saw = true
+	crown_y = crown if saw else band_center - band_half
+	crown_ready = true
+	return {"top": top, "bot": bot, "bucket": bucket, "origin": origin, "complete": complete}
+
+
+# Every opaque texel center outside the painted opening. Tests use this to
+# prove the cached column bound does not sit inside the real pixels.
+func exact_column_span(x0: float, x1: float) -> Vector2:
+	var top := 1.0
+	var bot := -1.0
+	var left := minf(x0, x1)
+	var right := maxf(x0, x1)
+	var any := false
+	for spr in _sprites:
+		if not _solid_sprite(spr):
+			continue
+		var mask: Dictionary = _mask(spr.texture)
+		if not bool(mask.get("complete", false)):
+			return Vector2(band_center - band_half, band_center + band_half)
+		var w := int(mask["w"])
+		var h := int(mask["h"])
+		var bytes: PackedByteArray = mask["px"]
+		for y in h:
+			var row := y * w
+			for x in w:
+				if bytes[row + x] == 0:
+					continue
+				var local := _pixel_local(spr, float(x) + 0.5, float(y) + 0.5)
+				if local.x < left or local.x > right:
+					continue
+				if local.x >= gap_x and local.x <= gap_x + gap_w:
+					continue
+				if not any:
+					top = local.y
+					bot = local.y
+					any = true
+				else:
+					top = minf(top, local.y)
+					bot = maxf(bot, local.y)
+	return Vector2(top, bot)
+
+
+static func profile_span(profile: Dictionary, x0: float, x1: float, open_x: float, open_w: float) -> Vector2:
+	var top_a: PackedFloat32Array = profile["top"]
+	var bot_a: PackedFloat32Array = profile["bot"]
+	var bucket := float(profile["bucket"])
+	var origin := int(profile["origin"])
+	var left := minf(x0, x1)
+	var right := maxf(x0, x1)
+	# The fish circle reaches this far into the painted opening. Columns the
+	# body can touch stay in the blocking span.
+	var pad := maxf(DeepDiveConfig.fish_half_y() - FORGIVE, 8.0)
+	var open_l := open_x + pad
+	var open_r := open_x + open_w - pad
+	var i0 := clampi(int(floor(left / bucket)) + origin, 0, top_a.size() - 1)
+	var i1 := clampi(int(floor(right / bucket)) + origin, 0, top_a.size() - 1)
+	var top := 1.0
+	var bot := -1.0
+	var any := false
+	for i in range(mini(i0, i1), maxi(i0, i1) + 1):
+		var b_left := float(i - origin) * bucket
+		var b_right := b_left + bucket
+		if b_right < left or b_left > right:
+			continue
+		if open_r > open_l and b_left >= open_l and b_right <= open_r:
+			continue
+		if top_a[i] > bot_a[i]:
+			continue
+		if not any:
+			top = top_a[i]
+			bot = bot_a[i]
+			any = true
+		else:
+			top = minf(top, top_a[i])
+			bot = maxf(bot, bot_a[i])
+	if not any:
+		return Vector2(1.0, -1.0)
+	return Vector2(top, bot)
+
+
+# Opaque pixels the fish must cross between x0 and x1, ignoring the open gap.
+# top > bot when that part of the path is empty water.
+func blocking_span(x0: float, x1: float) -> Vector2:
+	return profile_span(column_profile(), x0, x1, gap_x, gap_w)
+
+
+func _union_span(a: Vector2, b: Vector2) -> Vector2:
+	var top := 0.0
+	var bot := 0.0
+	var any := false
+	for span in [a, b]:
+		if span.x > span.y:
+			continue
+		if not any:
+			top = span.x
+			bot = span.y
+			any = true
+		else:
+			top = minf(top, span.x)
+			bot = maxf(bot, span.y)
+	if not any:
+		return Vector2(1.0, -1.0)
+	return Vector2(top, bot)
 
 
 func opaque_span() -> Vector2:

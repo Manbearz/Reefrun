@@ -32,6 +32,9 @@ profile_base64.txt
 data_*/
 mono_crash.*.json
 
+# Local previews and diagnostic sheets. Not part of the game.
+/tools/output/
+
 # Player profiles and auth sessions. Never commit these.
 reefrun.cfg
 supabase_session.cfg

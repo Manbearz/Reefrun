@@ -32,7 +32,7 @@ func _run() -> void:
 
 
 func _audit() -> bool:
-	if RR.COURSE_VERSION != 1 or DiveCourse.LAYOUT_VERSION != 4:
+	if RR.COURSE_VERSION != 1 or DiveCourse.LAYOUT_VERSION != 5:
 		push_error("[dive-passages] course version changed")
 		return false
 	if CourseBuilder.dive_seed(1, 1) != 998:

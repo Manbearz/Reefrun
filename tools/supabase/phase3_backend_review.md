@@ -46,6 +46,12 @@ The Poing rewarded listener delivers a `RewardedItem` and drops the plugin uid b
 
 One headless run of `test_loading_progress` exited with Windows code `-1073741819` and no script error. Isolated reruns of that script passed, including the final 59-script regression. No crash dump was saved in the repo. The loading screen was left unchanged.
 
+## Daily course split between the previous TestFlight build and this client
+
+Layout version stays 5. Course version stays 1. Physics version stays 1. The previous TestFlight build and this corrected build therefore still share a Daily challenge id, the same pipe course, and flap-ghost acceptance. They do not share Deep Dive spacing. The corrected build places openings from a 300 ms reaction, 150 ms tap gap, and 100 ms traversal margin. Shipping both builds on one competitive Daily board mixes those layouts.
+
+Phase 3 has to keep them off the same competitive Daily courses before production. That needs an explicit gate the client will accept: a minimum build, a layout version the server stores, or a server challenge version plus a migration. Do not rely on the unchanged course version. No production Supabase change is part of the current client pass.
+
 ## Synchronous save performance on physical iOS hardware
 
 Active swimming still saves on a 2.5 second interval. Desktop measurements were acceptable, and the interval stayed there on purpose. Whether that synchronous write hitches on an iPhone is still a device measurement. It is the coin-save check in `testflight_validation.md`.

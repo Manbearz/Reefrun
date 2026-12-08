@@ -105,10 +105,14 @@ func _process(delta: float) -> void:
 		_kick()
 		_poll()
 		DiveObstacle.warm_one_mask()
+		if DiveObstacle.masks_ready():
+			DiveCourse.warm_one_profile()
 		_release_optional_if_due()
 		_try_open()
 	elif not DiveObstacle.masks_ready():
 		DiveObstacle.warm_one_mask()
+	elif not DiveCourse.profiles_ready():
+		DiveCourse.warm_one_profile()
 	_poll_deferred()
 	_follow(delta)
 	_layout()

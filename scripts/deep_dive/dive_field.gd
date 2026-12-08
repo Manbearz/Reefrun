@@ -3,6 +3,7 @@ extends Node2D
 
 const POOL := 8
 const DECOR := 7
+const Reach := preload("res://scripts/deep_dive/dive_reach.gd")
 
 var _pool: Array[DiveObstacle] = []
 var _live: Array[DiveObstacle] = []
@@ -110,7 +111,11 @@ func start(dive_number: int, seed: int) -> void:
 	DiveAssets.finish()
 	_bind_decor()
 	_release_all()
-	_specs = DiveCourse.generate(dive_number, seed)
+	var prepared: Array[Dictionary] = DiveCourse.take_prepared(dive_number, seed)
+	if prepared.is_empty():
+		_specs = DiveCourse.generate(dive_number, seed)
+	else:
+		_specs = prepared
 	_cursor = 0
 	_scroll = 0.0
 	_speed = DeepDiveConfig.DEEP_DIVE_SPEED
@@ -384,7 +389,10 @@ func obstacle_nodes() -> int:
 
 
 func _spawn_ready() -> void:
-	var limit := RR.screen_bottom() + 180.0
+	# The opening has to exist before its opaque top reaches the readable
+	# line. Tall art extends well above the anchor, so the lookahead is
+	# the phone screen plus that crown, not a short pad under the window.
+	var limit := maxf(RR.screen_bottom(), Reach.SAFETY_BOTTOM) + 900.0
 	while _cursor < _specs.size():
 		var spec: Dictionary = _specs[_cursor]
 		var screen_y := DeepDiveConfig.FISH_Y + float(spec["travel"]) - _scroll

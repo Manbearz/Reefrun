@@ -295,6 +295,8 @@ func _show_profile_hold_notice() -> void:
 
 
 func _process(delta: float) -> void:
+	if not DiveCourse.profiles_ready():
+		DiveCourse.service_profile_warm(delta)
 	if _home.visible:
 		_tick_carousels(delta)
 		if _wallet_flash > 0.0:

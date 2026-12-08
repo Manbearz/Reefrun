@@ -975,6 +975,13 @@ func _present_course() -> void:
 
 
 func _process(delta: float) -> void:
+	# Runs while the tree is paused, so a background resume keeps preparing
+	# profiles without advancing the swim or the dive clock.
+	if not DiveCourse.profiles_ready():
+		DiveCourse.service_profile_warm(delta)
+	elif _events_on() and _events.state == GameplayEvents.State.DIVE_TRANSITION_IN:
+		var dive_n := maxi(_events.dive_number, 1)
+		DiveCourse.prepare_dive(dive_n, CourseBuilderScript.dive_seed(GameSession.course_seed, dive_n))
 	_sample_death_frame(delta)
 	_tick_plate_hold()
 	ButtonFeedbackScript.service_plates()
@@ -3394,7 +3401,13 @@ func _enter_dive_play() -> void:
 		player.hold_dive(1.0)
 	if _dive_field:
 		var dive_n := maxi(_events.dive_number, 1)
-		_dive_field.start(dive_n, CourseBuilderScript.dive_seed(GameSession.course_seed, dive_n))
+		var seed := CourseBuilderScript.dive_seed(GameSession.course_seed, dive_n)
+		# The intro already stored this course once the catalog was warm.
+		# A run that skipped those frames still builds this dive, not the
+		# whole catalog, and does not show a loading screen.
+		if DiveCourse.profiles_ready():
+			DiveCourse.prepare_dive(dive_n, seed)
+		_dive_field.start(dive_n, seed)
 	if _mission_track:
 		_mission_dives_entered += 1
 

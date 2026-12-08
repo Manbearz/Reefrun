@@ -1,8 +1,10 @@
 extends SceneTree
 
-# Logo and wordmark inside Lunar Entertainment Splash Screen.png (1024x1536).
-# Inset from the 20:9 center-crop so the moon and both text lines stay on screen.
+# Safe enclosure for the moon and both text lines on the 1024x1536 plate.
+# The plate is scaled to 0.875 around its center, so the logo sits inside this
+# rect with a larger margin. Cover mode still has to keep the whole rect.
 const LOGO := Rect2(180, 320, 660, 620)
+const WORDMARK := Vector2i(512, 656)
 const ART_SIZE := Vector2(1024, 1536)
 
 const VIEWS := [
@@ -27,6 +29,7 @@ func _run() -> void:
 	ok = _check("ios launch fill", _ios()) and ok
 	ok = _check("loading screen unchanged", _loading_screen()) and ok
 	ok = _check("cover geometry", _geometry()) and ok
+	ok = _check("scaled plate", _scaled_plate()) and ok
 	print("[boot-splash] ok=%s" % ok)
 	quit(0 if ok else 1)
 
@@ -85,6 +88,24 @@ func _loading_screen() -> bool:
 		and script.contains("const FINISH_RATE := 28.0")
 		and script.contains("const BATCH := 3")
 	)
+
+
+func _scaled_plate() -> bool:
+	var image := Image.load_from_file("res://assets/ui/Lunar Entertainment Splash Screen.png")
+	if image == null or image.get_width() != 1024 or image.get_height() != 1536:
+		push_error("[boot-splash] plate is not 1024x1536")
+		return false
+	var word := image.get_pixel(WORDMARK.x, WORDMARK.y)
+	# The unscaled wordmark lived at y=640. After the 0.875 scale it sits here.
+	if word.r < 0.45 or word.g < 0.65 or word.b < 0.90:
+		push_error("[boot-splash] wordmark pixel %s is not the scaled logo" % word)
+		return false
+	var corner := image.get_pixel(0, 0)
+	var opposite := image.get_pixel(1023, 1535)
+	if corner.a < 0.99 or opposite.a < 0.99 or corner.b < 0.08 or opposite.b < 0.08:
+		push_error("[boot-splash] plate corner is blank")
+		return false
+	return true
 
 
 func _geometry() -> bool:
