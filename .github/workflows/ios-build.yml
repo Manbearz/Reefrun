@@ -125,6 +125,9 @@ jobs:
       - name: Check the rewarded ad mode
         run: python3 tools/check_ad_build_mode.py --platform ios --mode "${AD_MODE:-production}"
 
+      - name: Require published privacy and support links for production
+        run: python3 tools/check_public_links.py --mode "${AD_MODE:-production}"
+
       - name: Select an Xcode with the iOS 26 Metal symbols
         run: |
           set -euo pipefail
@@ -309,6 +312,8 @@ jobs:
               problems.append("iOS export is missing NSUserTrackingUsageDescription.")
           if "privacy/tracking_enabled=true" not in ios_preset:
               problems.append("iOS privacy tracking must be enabled for AdMob.")
+          if 'exclude_filter="res://tools/*,tools/*,res://node_modules/*,node_modules/*"' not in ios_preset:
+              problems.append("iOS export must exclude tools and node_modules.")
           if 'config/icon="res://assets/source/app icon.png"' not in project:
               problems.append("Project icon must stay assets/source/app icon.png.")
           if 'icons/icon_1024x1024="res://assets/source/app icon.png"' not in ios_preset:
@@ -964,6 +969,48 @@ jobs:
               problems.append("The Xcode project does not reference the Google Mobile Ads SDK.")
           if "poing-godot-admob-ads" not in pbx:
               problems.append("The Xcode project does not include the Poing AdMob native library.")
+          build_root = pathlib.Path("build")
+          if any(path.is_dir() and path.name == "node_modules" for path in build_root.rglob("*")):
+              problems.append("The exported iOS project contains a node_modules directory.")
+          leaked_tests = list(build_root.rglob("test_*.gd"))
+          if leaked_tests:
+              problems.append("The exported iOS project contains test scripts.")
+          privacy_files = list(build_root.rglob("PrivacyInfo.xcprivacy"))
+          if not privacy_files:
+              problems.append("The export did not include PrivacyInfo.xcprivacy.")
+          if not list(build_root.rglob("*.appiconset")):
+              problems.append("The export did not include an app icon catalog.")
+          if not list(build_root.rglob("*.storyboard")):
+              problems.append("The export did not include a launch storyboard.")
+          else:
+              privacy_text = "\n".join(path.read_text(encoding="utf-8", errors="ignore") for path in privacy_files)
+              if "NSPrivacyTracking" not in privacy_text:
+                  problems.append("PrivacyInfo.xcprivacy does not declare NSPrivacyTracking.")
+          families = [value.strip().strip('"') for value in re.findall(r"TARGETED_DEVICE_FAMILY = ([^;]+);", pbx)]
+          if not families or any(value != "1,2" for value in families):
+              problems.append(f"TARGETED_DEVICE_FAMILY must be 1,2 for iPhone and iPad, found {families or 'none'}.")
+          mentions_portrait = "UIInterfaceOrientationPortrait" in pbx
+          for plist_path in plists:
+              with plist_path.open("rb") as handle:
+                  exported = plistlib.load(handle)
+              orientations = exported.get("UISupportedInterfaceOrientations", [])
+              if isinstance(orientations, list) and "UIInterfaceOrientationPortrait" in orientations:
+                  mentions_portrait = True
+              if isinstance(orientations, list) and orientations and "UIInterfaceOrientationPortrait" not in orientations:
+                  problems.append(f"{plist_path.name} does not include portrait.")
+          if not mentions_portrait:
+              problems.append("The export does not mention portrait orientation.")
+          secret_hits = []
+          for path in build_root.rglob("*"):
+              if not path.is_file() or path.suffix.lower() in {".a", ".o", ".dylib", ".png", ".jpg", ".webp", ".pck", ".zip"}:
+                  continue
+              if "xcframework" in path.parts or path.stat().st_size > 2_000_000:
+                  continue
+              text = path.read_text(encoding="utf-8", errors="ignore")
+              if "sb_secret_" in text or "SUPABASE_SERVICE_ROLE_KEY" in text:
+                  secret_hits.append(str(path))
+          if secret_hits:
+              problems.append("Exported text contains a privileged credential marker.")
           if problems:
               print("\n".join(problems))
               sys.exit(1)
@@ -1076,6 +1123,63 @@ jobs:
             exit 1
           fi
           python3 tools/check_ad_build_mode.py --platform ios --mode "${AD_MODE:-production}" --package "$IPA"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import plistlib
+          import sys
+
+          app = pathlib.Path(os.environ["RUNNER_TEMP"]) / "ipa-version"
+          bundles = list(app.glob("Payload/*.app"))
+          problems = []
+          if len(bundles) != 1:
+              problems.append(f"Finished IPA payload has {len(bundles)} app bundles.")
+              bundle = bundles[0] if bundles else None
+          else:
+              bundle = bundles[0]
+          if bundle is not None:
+              info_path = bundle / "Info.plist"
+              with info_path.open("rb") as handle:
+                  info = plistlib.load(handle)
+              tracking = str(info.get("NSUserTrackingUsageDescription", ""))
+              if "Ads are not personalized." not in tracking:
+                  problems.append("Finished IPA tracking usage text does not match the non-personalized ad request.")
+              if not str(info.get("GADApplicationIdentifier", "")).startswith("ca-app-pub-"):
+                  problems.append("Finished IPA is missing the AdMob application id.")
+              launch = info.get("UILaunchStoryboardName", "")
+              if not launch:
+                  problems.append("Finished IPA Info.plist has no launch storyboard name.")
+              icons = info.get("CFBundleIcons") or info.get("CFBundleIconName") or info.get("CFBundleIconFiles")
+              if not icons and not (bundle / "Assets.car").is_file():
+                  problems.append("Finished IPA has no app icon catalog.")
+              privacy = list(bundle.rglob("PrivacyInfo.xcprivacy"))
+              if not privacy:
+                  problems.append("Finished IPA is missing PrivacyInfo.xcprivacy.")
+              else:
+                  privacy_text = "\n".join(path.read_text(encoding="utf-8", errors="ignore") for path in privacy)
+                  if "NSPrivacyTracking" not in privacy_text:
+                      problems.append("Finished IPA privacy manifest does not declare NSPrivacyTracking.")
+              executable = bundle / str(info.get("CFBundleExecutable", ""))
+              executable_bytes = executable.read_bytes() if executable.is_file() else b""
+              has_sdk = b"GoogleMobileAds" in executable_bytes or any(
+                  path.name == "GoogleMobileAds.framework" for path in bundle.rglob("*")
+              )
+              if not has_sdk:
+                  problems.append("Finished IPA executable does not contain the Google Mobile Ads SDK.")
+              if any(path.name == "node_modules" for path in bundle.rglob("*")):
+                  problems.append("Finished IPA contains node_modules.")
+              if list(bundle.rglob("test_*.gd")):
+                  problems.append("Finished IPA contains test scripts.")
+              secret_text = privacy_text if privacy else ""
+              secret_text += info_path.read_text(encoding="utf-8", errors="ignore")
+              if b"sb_secret_" in executable_bytes or b"SUPABASE_SERVICE_ROLE_KEY" in executable_bytes or "sb_secret_" in secret_text or "SUPABASE_SERVICE_ROLE_KEY" in secret_text:
+                  problems.append("Finished IPA contains a privileged credential marker.")
+          if problems:
+              print("Finished IPA check failed. This is the signed app, not the export preset.")
+              print("\n".join(problems))
+              sys.exit(1)
+          print("Finished IPA contains the privacy manifest, icon, launch screen, Mobile Ads SDK, and no test tools or privileged credentials.")
+          PY
 
       - name: Upload the IPA artifact
         uses: actions/upload-artifact@v4

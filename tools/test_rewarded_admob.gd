@@ -673,6 +673,7 @@ func _test_att_policy(mobile_source: String) -> void:
 	var load_fn := mobile_source.substr(mobile_source.find("func _load_rewarded"), 2200)
 	var watch_fn := game_source.substr(game_source.find("func _watch_coin_ad"), 900)
 	_check("request_cancels_pending_retry", load_fn.find("_cancel_rewarded_retry()") != -1 and load_fn.find("_cancel_rewarded_retry()") < load_fn.find("_loader.load("))
+	_check("rewarded_request_asks_for_non_personalized", load_fn.find("_rewarded_request()") != -1 and mobile_source.find("request.extras = {\"npa\": \"1\"}") != -1 and mobile_source.find("privacy/tracking_enabled=false") == -1)
 	var nudge := Mobile.new()
 	nudge._runtime_platform = "ios"
 	nudge._ads_request_allowed = true
@@ -695,7 +696,11 @@ func _test_att_policy(mobile_source: String) -> void:
 	_check("yes_without_ad_logs_and_does_not_show", watch_fn.contains("log_unready_press()") and watch_fn.find("log_unready_press()") < watch_fn.find("show_session("))
 	var preset := FileAccess.get_file_as_string("res://export_presets.cfg")
 	var ios_plugin := FileAccess.get_file_as_string("res://addons/admob/ios/bin/ads/poing_godot_admob_ads.gd")
-	_check("ios_tracking_declaration_present", preset.contains("NSUserTrackingUsageDescription") and preset.contains("privacy/tracking_enabled=true") and preset.contains("privacy/collected_data/device_id/used_for_tracking=true") and preset.contains("privacy/collected_data/advertising_data/used_for_tracking=true") and ios_plugin.contains("AppTrackingTransparency.framework") and ios_plugin.contains("SKAdNetworkItems"))
+	_check("ios_tracking_declaration_present", preset.contains("NSUserTrackingUsageDescription") and preset.contains("Ads are not personalized.") and preset.contains("privacy/tracking_enabled=true") and preset.contains("privacy/collected_data/device_id/used_for_tracking=true") and preset.contains("privacy/collected_data/advertising_data/used_for_tracking=true") and ios_plugin.contains("AppTrackingTransparency.framework") and ios_plugin.contains("SKAdNetworkItems"))
+	var consent_fn := mobile_source.substr(mobile_source.find("func _on_consent_success"), 1800)
+	var att_hold := consent_fn.find("The ATT answer is recorded before the rewarded request")
+	var consent_gate := consent_fn.find("_apply_consent_gate")
+	_check("att_answer_precedes_the_rewarded_request", att_hold != -1 and consent_gate != -1 and att_hold < consent_gate)
 
 
 func _test_ui_notes(ads: Node) -> void:

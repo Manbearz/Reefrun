@@ -49,6 +49,10 @@ var pending_mission_runs: Array = []
 var pending_mission_hold: Array = []
 var mission_runs_refused: int = 0
 var pending_ghost_uploads: Array = []
+var account_deletion_phase: String = ""
+var account_deletion_receipt: String = ""
+var defer_new_account := false
+var account_deletion_notice: String = ""
 var applied_mission_reward_coins: int = 0
 var mission_board: Dictionary = {}
 var referral_code: String = ""
@@ -97,6 +101,7 @@ const ReferralRulesScript := preload("res://scripts/share/referral_rules.gd")
 const DailyMissionsScript := preload("res://scripts/daily_missions.gd")
 const ReferralLinksScript := preload("res://scripts/share/referral_links.gd")
 const ConfigScript := preload("res://scripts/backend/supabase_config.gd")
+const AccountDeletion := preload("res://scripts/account/account_deletion.gd")
 const StoreScript := preload("res://scripts/atomic_config_store.gd")
 const SAVE_PATH := "user://reefrun.cfg"
 # iPhone 14/15/16 logical points. Editor play only; exported desktop stays 540x960.
@@ -117,8 +122,10 @@ func _ready() -> void:
 	_load()
 	if _profile_hold:
 		_log_profile_hold()
-	elif _ensure_player_id():
-		_save()
+	else:
+		_settle_account_deletion()
+		if account_deletion_phase == "" and _ensure_player_id():
+			_save()
 	var incoming := ReferralLinksScript.capture()
 	if incoming != "":
 		remember_referral_code(incoming)
@@ -593,6 +600,140 @@ func has_established_supabase_id() -> bool:
 	return id != "" and not id.begins_with("local_")
 
 
+func deletion_blocks_new_account() -> bool:
+	return AccountDeletion.blocks_new_account(account_deletion_phase, defer_new_account)
+
+
+func begin_account_deletion() -> bool:
+	if _profile_hold:
+		return false
+	if account_deletion_phase == AccountDeletion.PHASE_DELETING or account_deletion_phase == AccountDeletion.PHASE_WIPE:
+		return false
+	if not has_established_supabase_id():
+		return false
+	if not AccountDeletion.receipt_key_valid(account_deletion_receipt):
+		account_deletion_receipt = _new_deletion_receipt()
+	account_deletion_phase = AccountDeletion.PHASE_DELETING
+	account_deletion_notice = ""
+	_save()
+	return not _save_dirty
+
+
+func _new_deletion_receipt() -> String:
+	var crypto := Crypto.new()
+	return crypto.generate_random_bytes(32).hex_encode()
+
+
+func record_account_deletion_decision(decision: String) -> String:
+	account_deletion_notice = decision
+	account_deletion_phase = AccountDeletion.phase_for_decision(decision)
+	_save()
+	if account_deletion_phase != AccountDeletion.PHASE_WIPE:
+		return account_deletion_phase
+	if finish_confirmed_account_wipe():
+		return "wiped"
+	return "wipe_failed"
+
+
+func acknowledge_account_deletion_notice() -> void:
+	account_deletion_notice = ""
+	defer_new_account = false
+
+
+func finish_confirmed_account_wipe() -> bool:
+	if _profile_hold or account_deletion_phase != AccountDeletion.PHASE_WIPE:
+		return false
+	fish_index = 0
+	coins = 0
+	owned_fish = PackedInt32Array()
+	hat_index = -1
+	owned_hats = PackedInt32Array()
+	player_name = ""
+	player_id = ""
+	best_score = 0
+	best_rank = 100
+	games_played = 0
+	course_seed = 0
+	day_key = ""
+	week_key = ""
+	month_key = ""
+	daily = []
+	weekly = []
+	monthly = []
+	pending_finalize_attempt = ""
+	pending_finalize_score = 0
+	pending_finalize_name = ""
+	pending_finalizes = []
+	pending_unlimited_score = 0
+	pending_unlimited_name = ""
+	pending_claim_key = ""
+	pending_daily_start = {}
+	daily_attempt_challenge = ""
+	daily_attempt_used = 0
+	daily_attempt_resets_unix = 0
+	pending_referral_code = ""
+	pending_first_run = false
+	share_run_synced = false
+	applied_share_reward_coins = 0
+	referral_code = ""
+	share_reward_qualified = 0
+	pending_mission_runs = []
+	pending_mission_hold = []
+	mission_runs_refused = 0
+	pending_ghost_uploads = []
+	applied_mission_reward_coins = 0
+	mission_board = {}
+	last_score = 0
+	account_deletion_phase = AccountDeletion.PHASE_NONE
+	account_deletion_notice = AccountDeletion.CONFIRMED
+	account_deletion_receipt = ""
+	defer_new_account = true
+	_disk_cfg = ConfigFile.new()
+	_save()
+	if _save_dirty:
+		account_deletion_phase = AccountDeletion.PHASE_WIPE
+		defer_new_account = true
+		return false
+	_erase_deleted_account_files()
+	return true
+
+
+func _settle_account_deletion() -> void:
+	var settled := AccountDeletion.normalize_loaded_phase(account_deletion_phase)
+	if settled != account_deletion_phase:
+		account_deletion_phase = settled
+		_save()
+	if account_deletion_phase == AccountDeletion.PHASE_WIPE:
+		finish_confirmed_account_wipe()
+
+
+func _erase_deleted_account_files() -> void:
+	var backend := get_node_or_null("/root/Backend")
+	if backend != null and backend.get("auth") != null and backend.auth.has_method("drop_local_session"):
+		backend.auth.drop_local_session()
+	else:
+		_remove_store_copies(ConfigScript.SESSION_PATH)
+	_remove_store_copies("user://ghost_runs")
+	var dir := DirAccess.open("user://")
+	if dir != null and dir.dir_exists("ghost_runs"):
+		var ghosts := DirAccess.open("user://ghost_runs")
+		if ghosts != null:
+			ghosts.list_dir_begin()
+			var name := ghosts.get_next()
+			while name != "":
+				if not ghosts.current_is_dir():
+					ghosts.remove(name)
+				name = ghosts.get_next()
+			ghosts.list_dir_end()
+
+
+func _remove_store_copies(path: String) -> void:
+	for suffix in ["", ".tmp", ".bak", ".holding", ".bak.tmp"]:
+		var candidate: String = path + str(suffix)
+		if FileAccess.file_exists(candidate):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(candidate))
+
+
 func profile_save_blocked() -> bool:
 	return _profile_hold
 
@@ -607,6 +748,8 @@ func claim_profile_hold_notice() -> String:
 func adopt_supabase_id(id: String) -> bool:
 	var uid := id.strip_edges()
 	if uid.is_empty() or uid.begins_with("local_"):
+		return false
+	if deletion_blocks_new_account():
 		return false
 	var previous := player_id.strip_edges()
 	# An established account keeps its id, its life cache, and its pending scores.
@@ -1130,6 +1273,8 @@ func _load() -> void:
 	pending_ghost_uploads = _decode_json_array(str(cfg.get_value("ghosts", "pending", "[]")))
 	applied_mission_reward_coins = int(cfg.get_value("missions", "applied", 0))
 	mission_board = _decode_json_dict(str(cfg.get_value("missions", "board", "{}")))
+	account_deletion_phase = str(cfg.get_value("account", "deletion_phase", "")).strip_edges()
+	account_deletion_receipt = str(cfg.get_value("account", "deletion_receipt", "")).strip_edges()
 	if int(mission_board.get("server_now", 0)) > 0:
 		mission_board["fetched_ticks"] = Time.get_ticks_msec()
 
@@ -1229,6 +1374,8 @@ func _build_profile_cfg() -> ConfigFile:
 	cfg.set_value("ghosts", "pending", JSON.stringify(pending_ghost_uploads))
 	cfg.set_value("missions", "applied", applied_mission_reward_coins)
 	cfg.set_value("missions", "board", JSON.stringify(mission_board))
+	cfg.set_value("account", "deletion_phase", account_deletion_phase)
+	cfg.set_value("account", "deletion_receipt", account_deletion_receipt)
 	cfg.set_value("meta", "schema", StoreScript.SCHEMA_VERSION)
 	cfg.set_value("meta", "generation", StoreScript.generation_of(_disk_cfg) + 1)
 	return cfg

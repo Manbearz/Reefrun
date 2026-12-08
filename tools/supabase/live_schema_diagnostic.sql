@@ -147,29 +147,50 @@ select 'daily_attempt_unique',
 	), 'none'),
 	'compare with player_id, challenge_id, idempotency_key'
 union all
-select 'ghost_unique',
+select 'ghost_relations',
 	coalesce((
-		select string_agg(pg_get_constraintdef(con.oid), ' | ')
-		from pg_constraint as con
-		join pg_class as r on r.oid = con.conrelid
-		join pg_namespace as n on n.oid = r.relnamespace
-		where n.nspname = 'public'
-			and r.relname = 'ghost_runs'
-			and con.contype in ('u', 'p')
+		select string_agg(n.nspname || '.' || c.relname || ' kind=' || c.relkind::text, ' | ' order by n.nspname, c.relname)
+		from pg_class as c
+		join pg_namespace as n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'p', 'v', 'm', 'f')
+			and n.nspname not in ('pg_catalog', 'information_schema')
+			and c.relname ilike '%ghost%'
 	), 'none'),
-	'a client run id is absent while this lists only the row id'
+	'none means no ghost relation outside the system catalogs'
 union all
 select 'mission_run_unique',
 	coalesce((
-		select string_agg(r.relname || ' ' || pg_get_constraintdef(con.oid), ' | ')
+		select string_agg(
+			r.relname || ' ' ||
+			case con.contype when 'p' then 'primary' when 'u' then 'unique' else con.contype::text end ||
+			' ' || pg_get_constraintdef(con.oid),
+			' | '
+		)
 		from pg_constraint as con
 		join pg_class as r on r.oid = con.conrelid
 		join pg_namespace as n on n.oid = r.relnamespace
 		where n.nspname = 'public'
-			and r.relname in ('daily_mission_runs', 'unlimited_mission_runs', 'mission_runs')
-			and con.contype in ('u', 'p')
+			and con.contype in ('p', 'u')
+			and pg_get_constraintdef(con.oid) ilike '%player_id%'
+			and pg_get_constraintdef(con.oid) ilike '%run_id%'
 	), 'none'),
-	'look for player_id and run_id together'
+	'primary keys and unique constraints both count, including daily_mission_run_log'
+union all
+select 'daily_mission_run_log_key',
+	coalesce((
+		select string_agg(
+			case con.contype when 'p' then 'primary' when 'u' then 'unique' else con.contype::text end ||
+			' ' || pg_get_constraintdef(con.oid),
+			' | '
+		)
+		from pg_constraint as con
+		join pg_class as r on r.oid = con.conrelid
+		join pg_namespace as n on n.oid = r.relnamespace
+		where n.nspname = 'public'
+			and r.relname = 'daily_mission_run_log'
+			and con.contype in ('p', 'u')
+	), 'none'),
+	'expected primary key (player_id, run_id)'
 union all
 select 'record_mission_overloads',
 	count(*)::text,

@@ -1,0 +1,6 @@
+# The delete-account function verifies JWTs itself through GoTrue getUser.
+# The gateway must not reject an expired access token before receipt recovery runs.
+# No other function is declared here.
+
+[functions.delete-account]
+verify_jwt = false

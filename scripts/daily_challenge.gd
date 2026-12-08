@@ -10,9 +10,49 @@ extends RefCounted
 const NAMESPACE := "reefrun.daily.v1"
 const SUBMIT_GRACE_SEC := 20 * 60
 const GHOST_CACHE_TTL_SEC := 180
+const DiveCourseScript := preload("res://scripts/deep_dive/dive_course.gd")
+# Transitional. The live server still publishes daily:<date>:cv1:pv1.
+# The production cutover publishes daily:<date>:cv1:pv1:lv5 and this client
+# will then reject the unversioned id. Do not flip this until that migration
+# is applied, or today's challenge stops loading.
+const ACCEPTS_UNVERSIONED_DAILY_ID := true
 
 static func challenge_id(utc_date: String, course_version: int, physics_version: int) -> String:
 	return "daily:%s:cv%d:pv%d" % [utc_date, course_version, physics_version]
+
+
+static func layout_challenge_id(utc_date: String, course_version: int, physics_version: int, layout_version: int) -> String:
+	return "%s:lv%d" % [challenge_id(utc_date, course_version, physics_version), layout_version]
+
+
+static func current_layout_version() -> int:
+	return int(DiveCourseScript.LAYOUT_VERSION)
+
+
+# Pipes stay PIPE_INTERVAL apart. The first pipe is at FIRST_PIPE. Narrower
+# gaps do not spawn pipes faster. The returned count is the most pipes a
+# scroll of elapsed_sec can score.
+static func max_legitimate_pipes(elapsed_sec: float) -> int:
+	if elapsed_sec + 0.001 < RR.FIRST_PIPE:
+		return 0
+	# The extra millionth keeps an exact 1.5 second interval from rounding down.
+	return 1 + int(floor((elapsed_sec - RR.FIRST_PIPE) / RR.PIPE_INTERVAL + 0.000001))
+
+
+# Server-observed elapsed time from started_at to the first finalize, plus one
+# pipe of slack. There is no separate 24-hour score ceiling and no mission
+# pipe cap. Deep Dive time is inside the elapsed clock and scores no swim
+# pipes, so the cap is looser than a pure scroll. A modified client can still
+# submit any score inside the cap. The server has to enforce this. The client
+# check does not.
+static func daily_score_cap(elapsed_sec: float) -> int:
+	if elapsed_sec < 0.0:
+		return 0
+	return int(floor(elapsed_sec / RR.PIPE_INTERVAL)) + 1
+
+
+static func daily_score_allowed(score: int, elapsed_sec: float) -> bool:
+	return score >= 0 and score <= daily_score_cap(elapsed_sec)
 
 
 static func derive_seed(utc_date: String, course_version: int = -1) -> int:
@@ -48,7 +88,14 @@ static func from_server(data: Variant) -> Dictionary:
 		return {}
 	if course_version != RR.COURSE_VERSION or physics_version != RR.PHYSICS_VERSION:
 		return {}
-	if cid != challenge_id(date, course_version, physics_version):
+	var layout_version := 0
+	var current_id := challenge_id(date, course_version, physics_version)
+	var layout_id := layout_challenge_id(date, course_version, physics_version, current_layout_version())
+	if cid == current_id and ACCEPTS_UNVERSIONED_DAILY_ID:
+		layout_version = 0
+	elif cid == layout_id:
+		layout_version = current_layout_version()
+	else:
 		return {}
 	if seed != derive_seed(date, course_version):
 		return {}
@@ -58,6 +105,7 @@ static func from_server(data: Variant) -> Dictionary:
 		"course_seed": seed,
 		"course_version": course_version,
 		"physics_version": physics_version,
+		"dive_layout_version": layout_version,
 		"server_confirmed": true,
 		"as_of_unix": unix_from_variant(row.get("as_of", 0)),
 	}

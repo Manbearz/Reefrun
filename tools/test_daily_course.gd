@@ -23,6 +23,8 @@ func _run() -> void:
 	ok = _check("daily and unlimited share deep dives", _shared_dives()) and ok
 	ok = _check("dive obstacles match at 60 and 120", _dive_frames()) and ok
 	ok = _check("daily attempts and scoring stay put", _attempts_unchanged()) and ok
+	ok = _check("layout id keeps the pipe seed", _layout_id()) and ok
+	ok = _check("score cap follows the pipe spacing", _score_cap()) and ok
 	print("[daily-course] ok=%s" % ok)
 	quit(0 if ok else 1)
 
@@ -31,6 +33,57 @@ func _check(name: String, passed: bool) -> bool:
 	if not passed:
 		push_error("[daily-course] %s failed" % name)
 	return passed
+
+
+func _layout_id() -> bool:
+	var day := "2026-10-12"
+	var made := DailyChallengeScript.make(day, true, 0)
+	var layout_id := DailyChallengeScript.layout_challenge_id(day, RR.COURSE_VERSION, RR.PHYSICS_VERSION, DailyChallengeScript.current_layout_version())
+	var parsed: Dictionary = DailyChallengeScript.from_server([{
+		"challenge_id": layout_id,
+		"challenge_date": day,
+		"course_seed": made["course_seed"],
+		"course_version": RR.COURSE_VERSION,
+		"physics_version": RR.PHYSICS_VERSION,
+	}])
+	var wrong: Dictionary = DailyChallengeScript.from_server([{
+		"challenge_id": DailyChallengeScript.layout_challenge_id(day, RR.COURSE_VERSION, RR.PHYSICS_VERSION, 4),
+		"challenge_date": day,
+		"course_seed": made["course_seed"],
+		"course_version": RR.COURSE_VERSION,
+		"physics_version": RR.PHYSICS_VERSION,
+	}])
+	return (
+		DailyChallengeScript.current_layout_version() == 5
+		and layout_id == "daily:2026-10-12:cv1:pv1:lv5"
+		and str(parsed.get("challenge_id", "")) == layout_id
+		and int(parsed.get("course_seed", 0)) == int(made["course_seed"])
+		and int(parsed.get("dive_layout_version", -1)) == 5
+		and wrong.is_empty()
+		and str(DailyChallengeScript.from_server(_payload(day)).get("dive_layout_version", -1)) == "0"
+	)
+
+
+func _score_cap() -> bool:
+	var first: int = DailyChallengeScript.max_legitimate_pipes(RR.FIRST_PIPE)
+	var two := DailyChallengeScript.max_legitimate_pipes(RR.FIRST_PIPE + RR.PIPE_INTERVAL)
+	var day := DailyChallengeScript.max_legitimate_pipes(86400.0)
+	var ten_hours: int = DailyChallengeScript.max_legitimate_pipes(10.0 * 60.0 * 60.0)
+	return (
+		is_equal_approx(RR.PIPE_INTERVAL, 1.5)
+		and is_equal_approx(RR.FIRST_PIPE, 1.8)
+		and first == 1
+		and two == 2
+		and DailyChallengeScript.max_legitimate_pipes(1.0) == 0
+		and day == 57599
+		and ten_hours > 20000
+		and DailyChallengeScript.daily_score_allowed(day, 86400.0)
+		and not DailyChallengeScript.daily_score_allowed(day + 3, 86400.0)
+		and DailyChallengeScript.daily_score_allowed(ten_hours, 10.0 * 60.0 * 60.0)
+		and DailyChallengeScript.max_legitimate_pipes(48.0 * 60.0 * 60.0) > 57600
+		and DailyChallengeScript.daily_score_allowed(DailyChallengeScript.max_legitimate_pipes(48.0 * 60.0 * 60.0), 48.0 * 60.0 * 60.0)
+		and not DailyChallengeScript.daily_score_allowed(-1, 3600.0)
+	)
 
 
 func _payload(day: String) -> Array:

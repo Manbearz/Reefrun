@@ -18,7 +18,8 @@ static func should_present_ump_form(form_available: bool, already_presented: boo
 
 
 static func ads_allowed(consent_allows: bool, _tracking_status: int) -> bool:
-	# A tracking denial still allows a non-tracking ad request when UMP permits one.
+	# A tracking denial still allows the rewarded request when UMP permits one.
+	# That request asks for a non-personalized ad. It does not make the SDK non-tracking.
 	return consent_allows
 
 

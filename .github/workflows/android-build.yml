@@ -87,7 +87,7 @@ jobs:
           required = {
               'package/unique_name="com.lunarentertainment.reefrun"': "Android package is not com.lunarentertainment.reefrun.",
               'version/name="1.0.0"': "Android version name must stay 1.0.0.",
-              'exclude_filter="res://tools/*,tools/*"': "Android export must exclude tools/.",
+              'exclude_filter="res://tools/*,tools/*,res://node_modules/*,node_modules/*"': "Android export must exclude tools/ and node_modules.",
               "gradle_build/use_gradle_build=true": "Android export must use the Gradle build so AdMob can link.",
               "gradle_build/export_format=1": "The stored Android preset must export an AAB. The workflow also builds an APK.",
               "architectures/arm64-v8a=true": "Android export must include arm64-v8a.",

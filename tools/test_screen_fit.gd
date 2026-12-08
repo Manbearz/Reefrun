@@ -104,7 +104,7 @@ func _preset() -> bool:
 	var android := preset.substr(android_at)
 	var needles := [
 		'package/unique_name="com.lunarentertainment.reefrun"',
-		'exclude_filter="res://tools/*,tools/*"',
+		'exclude_filter="res://tools/*,tools/*,res://node_modules/*,node_modules/*"',
 		'keystore/release_password=""',
 		"screen/edge_to_edge=true",
 		"version/code=1",
@@ -114,6 +114,10 @@ func _preset() -> bool:
 			push_error("[screen-fit] preset missing %s" % needle)
 			return false
 	if not preset.contains('application/bundle_identifier="com.lunarentertainment.reefrun"'):
+		return false
+	var ios_at := preset.find('name="iOS"')
+	if ios_at < 0 or not preset.substr(ios_at, android_at - ios_at).contains('exclude_filter="res://tools/*,tools/*,res://node_modules/*,node_modules/*"'):
+		push_error("[screen-fit] iOS export must exclude tools and node_modules")
 		return false
 	if workflow.contains("GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=") and not workflow.contains("secrets.ANDROID_KEYSTORE_PASSWORD"):
 		return false

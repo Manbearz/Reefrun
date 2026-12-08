@@ -3,6 +3,7 @@ extends Node
 # Orchestrates Supabase stages. Safe no-op when config is empty or the network fails.
 
 const ConfigScript := preload("res://scripts/backend/supabase_config.gd")
+const AccountDeletion := preload("res://scripts/account/account_deletion.gd")
 const ClientScript := preload("res://scripts/backend/supabase_client.gd")
 const AuthScript := preload("res://scripts/backend/supabase_auth.gd")
 const ProfileScript := preload("res://scripts/backend/profile_service.gd")
@@ -78,6 +79,7 @@ var leaderboard_meta: Dictionary = {}
 var daily_submit_error := ""
 var _followup_busy := false
 var _finalize_running := false
+var _account_delete_busy := false
 var _finalize_confirmed := {}
 var anonymous_signup_attempts := 0
 
@@ -283,6 +285,49 @@ func fetch_practice_course() -> Dictionary:
 	if not DailyChallengeScript.may_submit(_challenge):
 		return {}
 	return DailyTestModeScript.practice_course(_challenge)
+
+
+func delete_account() -> Dictionary:
+	var out := {"decision": "", "phase": GameSession.account_deletion_phase, "recorded": ""}
+	if _account_delete_busy:
+		out.decision = "busy"
+		return out
+	if GameSession.account_deletion_phase == AccountDeletion.PHASE_WIPE:
+		out.recorded = "wiped" if GameSession.finish_confirmed_account_wipe() else "wipe_failed"
+		out.decision = AccountDeletion.CONFIRMED if out.recorded == "wiped" else AccountDeletion.AMBIGUOUS
+		out.phase = GameSession.account_deletion_phase
+		return out
+	var recovering := (
+		AccountDeletion.receipt_key_valid(str(GameSession.account_deletion_receipt))
+		and GameSession.account_deletion_phase == AccountDeletion.PHASE_AMBIGUOUS
+	)
+	if not has_session() and not recovering:
+		out.decision = AccountDeletion.REJECTED
+		return out
+	if GameSession.account_deletion_phase == AccountDeletion.PHASE_DELETING:
+		out.decision = "busy"
+		out.phase = GameSession.account_deletion_phase
+		return out
+	if not GameSession.begin_account_deletion():
+		out.decision = AccountDeletion.REJECTED
+		out.phase = GameSession.account_deletion_phase
+		return out
+	_account_delete_busy = true
+	var result: Dictionary = await _authed_request(
+		"POST",
+		ConfigScript.project_url() + "/functions/v1/delete-account",
+		JSON.stringify({"receipt_key": str(GameSession.account_deletion_receipt)}),
+		false,
+		false,
+		false
+	)
+	var body: Dictionary = result.get("data", {}) if typeof(result.get("data", null)) == TYPE_DICTIONARY else {}
+	var decision := AccountDeletion.decide(int(result.get("status", 0)), body, _is_transport_failure(result))
+	out.recorded = GameSession.record_account_deletion_decision(decision)
+	out.decision = decision
+	out.phase = GameSession.account_deletion_phase
+	_account_delete_busy = false
+	return out
 
 
 func claim_daily_attempt() -> Dictionary:
@@ -728,6 +773,8 @@ func _may_sign_up_anonymous() -> bool:
 	if not _pre_match_network_allowed() or auth == null:
 		return false
 	if auth.session_unrecoverable or auth.identity_held or auth.identity_mismatch or auth.refresh_rejected:
+		return false
+	if GameSession.has_method("deletion_blocks_new_account") and GameSession.deletion_blocks_new_account():
 		return false
 	if GameSession.has_method("has_established_supabase_id") and GameSession.has_established_supabase_id():
 		return false

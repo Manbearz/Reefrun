@@ -107,6 +107,18 @@ func save_session() -> bool:
 	return true
 
 
+func drop_local_session() -> void:
+	access_token = ""
+	refresh_token = ""
+	user_id = ""
+	expires_at = 0
+	_disk_cfg = ConfigFile.new()
+	for suffix in ["", ".tmp", ".bak", ".holding", ".bak.tmp"]:
+		var candidate: String = ConfigScript.SESSION_PATH + str(suffix)
+		if FileAccess.file_exists(candidate):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(candidate))
+
+
 func hold_credentials() -> void:
 	# Drop in-memory secrets only. The session file stays where it is.
 	identity_held = true

@@ -1,0 +1,96 @@
+extends SceneTree
+
+const AccountDeletion := preload("res://scripts/account/account_deletion.gd")
+const PublicLinks := preload("res://scripts/public_links.gd")
+
+
+func _initialize() -> void:
+	ProjectSettings.set_setting("network/http_proxy/host", "127.0.0.1")
+	ProjectSettings.set_setting("network/http_proxy/port", 9)
+
+
+func _init() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	var failed := false
+	failed = _check("transport_is_ambiguous", AccountDeletion.decide(0, {}, true) == AccountDeletion.AMBIGUOUS) or failed
+	failed = _check("timeout_is_ambiguous", AccountDeletion.decide(408, {}, false) == AccountDeletion.AMBIGUOUS) or failed
+	failed = _check("server_error_is_ambiguous", AccountDeletion.decide(503, {}, false) == AccountDeletion.AMBIGUOUS) or failed
+	failed = _check("auth_failure_is_not_success", AccountDeletion.decide(401, {"ok": false, "deleted": false}, false) == AccountDeletion.REJECTED) or failed
+	failed = _check("forbidden_is_not_success", AccountDeletion.decide(403, {"ok": true, "deleted": true}, false) == AccountDeletion.REJECTED) or failed
+	failed = _check("missing_flag_is_not_success", AccountDeletion.decide(200, {"ok": true}, false) == AccountDeletion.AMBIGUOUS) or failed
+	failed = _check("confirmed_body", AccountDeletion.decide(200, {"ok": true, "deleted": true, "already_deleted": true}, false) == AccountDeletion.CONFIRMED) or failed
+	failed = _check("crash_during_request_stays_unresolved", AccountDeletion.normalize_loaded_phase(AccountDeletion.PHASE_DELETING) == AccountDeletion.PHASE_AMBIGUOUS) or failed
+	failed = _check("wipe_survives_reload", AccountDeletion.normalize_loaded_phase(AccountDeletion.PHASE_WIPE) == AccountDeletion.PHASE_WIPE) or failed
+	failed = _check("unresolved_blocks_signup", AccountDeletion.blocks_new_account(AccountDeletion.PHASE_AMBIGUOUS, false)) or failed
+	failed = _check("idle_allows_signup", not AccountDeletion.blocks_new_account(AccountDeletion.PHASE_NONE, false)) or failed
+	failed = _check("notice_holds_signup", AccountDeletion.blocks_new_account(AccountDeletion.PHASE_NONE, true)) or failed
+	failed = _check("empty_privacy_stays_closed", PublicLinks.privacy_url() == "" and PublicLinks.support_url() == "") or failed
+	failed = _check("placeholder_is_not_opened", PublicLinks.openable_https("http://example.com") == "" and PublicLinks.openable_https("https://") == "") or failed
+	failed = _check("production_links_are_not_ready", not PublicLinks.production_links_ready()) or failed
+	var receipt := "ab".repeat(32)
+	var first: Dictionary = AccountDeletion.server_plan("valid", "user-a", receipt, "", false)
+	var crossed: Dictionary = AccountDeletion.server_plan("valid", "user-b", receipt, "user-a", false)
+	var generic_missing: Dictionary = AccountDeletion.server_plan("verified_missing", "user-a", receipt, "", false)
+	var matched_missing: Dictionary = AccountDeletion.server_plan("verified_missing", "user-a", receipt, "user-a", true)
+	var expired: Dictionary = AccountDeletion.server_plan("expired", "", receipt, "user-a", true)
+	var forged: Dictionary = AccountDeletion.server_plan("invalid", "user-a", receipt, "", false)
+	var pending_after_expiry: Dictionary = AccountDeletion.server_plan("absent", "", receipt, "user-a", false)
+	var short_key: Dictionary = AccountDeletion.server_plan("valid", "user-a", "abcd", "", false)
+	failed = _check("receipt_binds_the_signed_in_account", int(first.get("status", 0)) == 200 and str(first.get("action", "")) == "bind_and_delete" and str(first.get("target_user", "")) == "user-a") or failed
+	failed = _check("cross_account_receipt_is_refused", int(crossed.get("status", 0)) == 403 and not bool(crossed.get("deleted", true))) or failed
+	failed = _check("missing_user_without_receipt_is_not_deletion", int(generic_missing.get("status", 0)) == 401 and not bool(generic_missing.get("deleted", true))) or failed
+	failed = _check("matching_receipt_recovers_a_deleted_user", bool(matched_missing.get("deleted", false)) and bool(matched_missing.get("already_deleted", false))) or failed
+	failed = _check("expired_token_recovers_from_the_receipt", int(expired.get("status", 0)) == 200 and bool(expired.get("deleted", false))) or failed
+	failed = _check("forged_token_without_receipt_is_rejected", int(forged.get("status", 0)) == 401 and not bool(forged.get("deleted", true))) or failed
+	failed = _check("expired_pending_receipt_finishes_the_same_account", str(pending_after_expiry.get("action", "")) == "finish_receipt" and str(pending_after_expiry.get("target_user", "")) == "user-a") or failed
+	failed = _check("short_receipt_is_rejected", int(short_key.get("status", 0)) == 400) or failed
+	var session := root.get_node("GameSession")
+	session.player_id = "11111111-1111-1111-1111-111111111111"
+	session.coins = 40
+	session.best_score = 12
+	session.account_deletion_phase = AccountDeletion.PHASE_NONE
+	session.defer_new_account = false
+	var started: bool = session.begin_account_deletion()
+	failed = _check("deletion_starts_once", started and session.account_deletion_phase == AccountDeletion.PHASE_DELETING) or failed
+	failed = _check("second_start_is_refused", not session.begin_account_deletion()) or failed
+	var receipt_key: String = session.account_deletion_receipt
+	failed = _check("receipt_is_stored_before_the_request", AccountDeletion.receipt_key_valid(receipt_key)) or failed
+	session.account_deletion_receipt = ""
+	session.account_deletion_phase = ""
+	session._load()
+	failed = _check("restart_reloads_the_pending_deletion", session.account_deletion_receipt == receipt_key and session.account_deletion_phase == AccountDeletion.PHASE_DELETING) or failed
+	session._settle_account_deletion()
+	failed = _check("restart_keeps_the_deletion_unresolved", session.account_deletion_phase == AccountDeletion.PHASE_AMBIGUOUS and session.account_deletion_receipt == receipt_key) or failed
+	var recorded: String = session.record_account_deletion_decision(AccountDeletion.AMBIGUOUS)
+	failed = _check("ambiguous_keeps_progress", recorded == AccountDeletion.PHASE_AMBIGUOUS and session.coins == 40 and session.player_id.begins_with("1111")) or failed
+	failed = _check("ambiguous_blocks_a_new_account", session.deletion_blocks_new_account()) or failed
+	var kept_id: String = session.player_id
+	failed = _check("stale_identity_is_not_restored", not session.adopt_supabase_id(kept_id) and session.player_id == kept_id) or failed
+	session.account_deletion_phase = AccountDeletion.PHASE_DELETING
+	session.record_account_deletion_decision(AccountDeletion.CONFIRMED)
+	var wiped: bool = session.coins == 0 and session.best_score == 0 and session.player_id == "" and session.account_deletion_phase == AccountDeletion.PHASE_NONE
+	failed = _check("confirmed_wipes_local_progress", wiped and session.defer_new_account) or failed
+	var cfg := ConfigFile.new()
+	var loaded := cfg.load("user://reefrun.cfg") == OK
+	var stored_coins := int(cfg.get_value("player", "coins", -1)) if loaded else -1
+	var stored_phase := str(cfg.get_value("account", "deletion_phase", "missing")) if loaded else "missing"
+	var stored_receipt := str(cfg.get_value("account", "deletion_receipt", "missing")) if loaded else "missing"
+	failed = _check("wipe_is_on_disk", stored_coins == 0 and stored_phase == "" and stored_receipt == "") or failed
+	session.acknowledge_account_deletion_notice()
+	failed = _check("dismiss_allows_a_future_account", not session.deletion_blocks_new_account()) or failed
+	if failed:
+		push_error("[account-deletion] FAILED")
+	else:
+		print("[account-deletion] ok")
+	quit(1 if failed else 0)
+
+
+func _check(name: String, passed: bool) -> bool:
+	if passed:
+		print("[account-deletion] %s ok" % name)
+		return false
+	push_error("[account-deletion] %s failed" % name)
+	return true

@@ -357,19 +357,16 @@ func _on_consent_success() -> void:
 	# request. Players outside GDPR can still have a form available while
 	# consent status is not required.
 	if present_form:
+		# The ATT answer is recorded before the rewarded request. Declining
+		# tracking still allows a non-personalized ad after the form closes.
 		_log("loading consent form before the rewarded request")
 		UserMessagingPlatform.load_consent_form(_on_consent_form_loaded, _on_consent_form_failed)
-	# A published IDFA form must not hold the rewarded load forever. When UMP
-	# already allows a request, start a non-tracking load while that form is open.
-	if consent_status_allows(status):
-		if present_form:
-			_log("UMP allows a non-tracking rewarded load while the form is open")
-		else:
-			_consent_busy = false
-		_apply_consent_gate()
+		if not consent_status_allows(status):
+			_note_offer_phase()
 		return
-	if present_form:
-		_note_offer_phase()
+	if consent_status_allows(status):
+		_consent_busy = false
+		_apply_consent_gate()
 		return
 	_consent_busy = false
 	_apply_consent_gate()
@@ -643,7 +640,18 @@ func _load_rewarded() -> void:
 	_load_callback.on_ad_loaded = _on_ad_loaded.bind(generation)
 	_load_callback.on_ad_failed_to_load = _on_ad_failed_to_load.bind(generation)
 	_loader = RewardedAdLoader.new()
-	_loader.load(unit, AdRequest.new(), _load_callback)
+	_loader.load(unit, _rewarded_request(), _load_callback)
+
+
+func _rewarded_request() -> AdRequest:
+	var request := AdRequest.new()
+	# Poing forwards this dictionary to Google. On iOS that is GADExtras
+	# additional parameters. On Android it is the AdRequest extras bundle.
+	# npa=1 asks for a non-personalized ad. Google still uses a mobile ad
+	# identifier for frequency capping and aggregated reporting, so the
+	# privacy manifest stays a tracking declaration.
+	request.extras = {"npa": "1"}
+	return request
 
 
 func _on_ad_loaded(ad: RewardedAd, generation: int = -1) -> void:

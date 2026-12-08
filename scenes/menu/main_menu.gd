@@ -147,6 +147,8 @@ var _mode_unlimited: Button
 var _mode_back: Button
 var _mission_button: Button
 var _privacy_button: Button
+var _account_button: Button
+var _account_sheet: Control
 var _missions: DailyMissionsOverlay
 var _modes_return := false
 var _mode_token := 0
@@ -507,6 +509,19 @@ func _build_home(card_size: Vector2) -> void:
 	privacy_label.configure("AD PRIVACY", 16, Vector2(240, 28), HORIZONTAL_ALIGNMENT_CENTER)
 	_privacy_button.add_child(privacy_label)
 	_home.add_child(_privacy_button)
+	_account_button = Button.new()
+	_account_button.flat = true
+	_account_button.focus_mode = Control.FOCUS_NONE
+	_account_button.custom_minimum_size = Vector2(160, 36)
+	_account_button.size = Vector2(160, 36)
+	_account_button.pressed.connect(_open_account)
+	var account_label := SpriteTextScript.new()
+	account_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	account_label.configure("ACCOUNT", 16, Vector2(160, 28), HORIZONTAL_ALIGNMENT_CENTER)
+	_account_button.add_child(account_label)
+	_home.add_child(_account_button)
+	_account_sheet = preload("res://scenes/menu/account_sheet.gd").new()
+	add_child(_account_sheet)
 
 
 func _build_scores() -> void:
@@ -624,6 +639,19 @@ func _sync_privacy_button(_required: bool = false) -> void:
 	_privacy_button.mouse_filter = Control.MOUSE_FILTER_STOP if required else Control.MOUSE_FILTER_IGNORE
 	var screen := RR.screen_size()
 	_privacy_button.position = Vector2((screen.x - _privacy_button.size.x) * 0.5, RR.screen_bottom() - 44.0)
+	_layout_account_button()
+
+
+func _layout_account_button() -> void:
+	if _account_button == null:
+		return
+	var insets := RR.display_insets(RR.screen_size())
+	_account_button.position = Vector2(12.0 + insets.x, RR.screen_bottom() - 44.0 - insets.w)
+
+
+func _open_account() -> void:
+	if _account_sheet != null and _account_sheet.has_method("open_sheet"):
+		_account_sheet.open_sheet()
 
 
 func _build_fish_picker() -> void:
