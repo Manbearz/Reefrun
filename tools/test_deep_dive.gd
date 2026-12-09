@@ -473,7 +473,56 @@ func _test_dive_swoosh() -> bool:
 	if not (muted_ok and held and released and ordered and kept and players_after == 8 and voices_after == 3):
 		push_error("[deep-dive] swoosh mute=%s pause=%s/%s order=%s kept=%s" % [muted_ok, held, released, ordered, kept])
 		return false
+	sfx.set("lane_swim_plays", 0)
+	sfx.play_lane_swim()
+	var swim_stream := streams.get("swim") as AudioStream
+	var swim_voice: AudioStreamPlayer = null
+	for player in sfx.get("_players"):
+		var lane_voice := player as AudioStreamPlayer
+		if lane_voice.playing and lane_voice.stream == swim_stream:
+			swim_voice = lane_voice
+			break
+	if swim_voice == null or swim_voice.volume_db != 0.0 or swim_voice.pitch_scale != 1.0:
+		push_error("[deep-dive] lane swim is not the flap sound")
+		return false
+	if swim_voice.process_mode != Node.PROCESS_MODE_PAUSABLE:
+		push_error("[deep-dive] lane swim ignores pause")
+		return false
+	for _i in 7:
+		sfx.play_lane_swim()
+	if int(sfx.get("lane_swim_plays")) != 8 or _swim_voices_playing(sfx, swim_stream) != 1:
+		push_error("[deep-dive] lane changes stacked the flap")
+		return false
+	AudioServer.set_bus_mute(bus, true)
+	var muted_swims := int(sfx.get("lane_swim_plays"))
+	sfx.play_lane_swim()
+	AudioServer.set_bus_mute(bus, was_muted)
+	if int(sfx.get("lane_swim_plays")) != muted_swims:
+		push_error("[deep-dive] a muted lane change played")
+		return false
+	sfx.play_lane_swim()
+	var heard_swim := _swim_voices_playing(sfx, swim_stream) == 1
+	sfx.set_suspended(true)
+	var swim_stopped := heard_swim and _swim_voices_playing(sfx, swim_stream) == 0
+	sfx.set_suspended(false)
+	if not swim_stopped or _swim_voices_playing(sfx, swim_stream) != 0:
+		push_error("[deep-dive] lane swim survived backgrounding")
+		return false
+	var ghosts := FileAccess.get_file_as_string("res://scripts/ghost_run.gd")
+	var lane_gate := game.find("_cue_lane_swim", tap) > game.find("absf(shift) >= 1.0", tap)
+	if not lane_gate or ghosts.find("play_lane_swim") >= 0 or game.find("_cue_lane_swim(_motion.nudge") < 0:
+		push_error("[deep-dive] lane swim is not limited to an accepted player move")
+		return false
 	return true
+
+
+func _swim_voices_playing(sfx: Node, stream: AudioStream) -> int:
+	var playing := 0
+	for player in sfx.get("_players"):
+		var voice := player as AudioStreamPlayer
+		if voice.playing and voice.stream == stream:
+			playing += 1
+	return playing
 
 
 func _dive_voices_playing(sfx: Node) -> int:

@@ -538,11 +538,11 @@ func _input(event: InputEvent) -> void:
 		return
 	if _events_on() and _events.steer_active() and event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_LEFT or event.keycode == KEY_A or event.physical_keycode == KEY_LEFT or event.physical_keycode == KEY_A:
-			_motion.nudge(-1.0)
+			_cue_lane_swim(_motion.nudge(-1.0))
 			_mark_input_handled()
 			return
 		if event.keycode == KEY_RIGHT or event.keycode == KEY_D or event.physical_keycode == KEY_RIGHT or event.physical_keycode == KEY_D:
-			_motion.nudge(1.0)
+			_cue_lane_swim(_motion.nudge(1.0))
 			_mark_input_handled()
 			return
 	if _events_on() and _events.suppresses_flap() and event is InputEventKey and event.pressed and event.is_action("flap"):
@@ -3557,6 +3557,7 @@ func _halt_dive() -> void:
 	var sfx := get_node_or_null("/root/Sfx")
 	if sfx:
 		sfx.stop("whoosh")
+		sfx.stop("swim")
 		if sfx.has_method("stop_dive"):
 			sfx.stop_dive()
 	if player:
@@ -3701,6 +3702,7 @@ func _dive_tap(screen_x: float) -> void:
 		var sfx := get_node_or_null("/root/Sfx")
 		if sfx and sfx.has_method("play_dive_slide"):
 			sfx.play_dive_slide(shift, absf(_motion.destination() - _motion.x))
+		_cue_lane_swim(shift)
 	if not _mission_track:
 		return
 	var change := DailyMissions.count_lane_change(before, _motion.lane)
@@ -3733,6 +3735,16 @@ func _mission_dive_facts() -> Dictionary:
 func _smoothstep(u: float) -> float:
 	u = clampf(u, 0.0, 1.0)
 	return u * u * (3.0 - 2.0 * u)
+
+
+func _cue_lane_swim(shift: float) -> void:
+	if absf(shift) < 1.0 or finished or paused:
+		return
+	if player == null or not player.alive or not player.is_player:
+		return
+	var sfx := get_node_or_null("/root/Sfx")
+	if sfx and sfx.has_method("play_lane_swim"):
+		sfx.play_lane_swim()
 
 
 func _cue(id: String) -> void:

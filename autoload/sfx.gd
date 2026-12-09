@@ -19,6 +19,7 @@ var _slide_direction := 0.0
 var _descend_at := -1.0
 var _ascend_at := -1.0
 var dive_slide_plays := 0
+var lane_swim_plays := 0
 
 
 func _ready() -> void:
@@ -73,9 +74,40 @@ func play(id: String, volume_db: float = 0.0) -> void:
 	_next_player = (_next_player + 1) % _players.size()
 	if player.playing:
 		player.stop()
+	player.process_mode = Node.PROCESS_MODE_INHERIT
 	player.stream = stream
 	player.volume_db = volume_db
+	player.pitch_scale = 1.0
 	player.play()
+
+
+# The same swim clip as a normal flap: volume 0, pitch 1, one voice.
+# A second accepted lane change restarts that voice instead of stacking.
+func play_lane_swim() -> void:
+	if bypass_swim or not _effects_open():
+		return
+	var stream := _streams.get("swim") as AudioStream
+	if stream == null or _players.is_empty():
+		return
+	var voice: AudioStreamPlayer = null
+	for player in _players:
+		if player.stream == stream and player.playing:
+			voice = player
+			break
+	if voice == null:
+		voice = _players[_next_player]
+		_next_player = (_next_player + 1) % _players.size()
+	if voice.playing:
+		voice.stop()
+	for player in _players:
+		if player != voice and player.stream == stream and player.playing:
+			player.stop()
+	voice.process_mode = Node.PROCESS_MODE_PAUSABLE
+	voice.stream = stream
+	voice.volume_db = 0.0
+	voice.pitch_scale = 1.0
+	voice.play()
+	lane_swim_plays += 1
 
 
 # direction < 0 slides left. distance is the pixels the fish will actually travel.
@@ -201,6 +233,8 @@ func set_suspended(suspended: bool) -> void:
 		voice.stream_paused = suspended
 		if suspended and voice.playing:
 			voice.stop()
+	if suspended:
+		stop("swim")
 
 
 func _start_music() -> void:
