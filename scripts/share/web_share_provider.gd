@@ -1,6 +1,7 @@
 extends ShareProvider
 
 var _js_done: JavaScriptObject
+var _js_utility: JavaScriptObject
 var _busy := false
 var _installed := false
 
@@ -36,6 +37,46 @@ func share_image(bytes: PackedByteArray, message: String = "") -> String:
 	return status
 
 
+func copy_image(bytes: PackedByteArray) -> String:
+	if _busy:
+		return "busy"
+	if bytes.is_empty() or not Engine.has_singleton("JavaScriptBridge"):
+		return "unavailable" if not bytes.is_empty() else "failed"
+	_install_js()
+	var js := Engine.get_singleton("JavaScriptBridge")
+	var window: Variant = js.get_interface("window")
+	if window == null:
+		return "unavailable"
+	window.__reefrunSharePng = Marshalls.raw_to_base64(bytes)
+	var result := str(js.eval("window.__reefrunCopyImage(window.__reefrunSharePng)", true))
+	window.__reefrunSharePng = ""
+	if result == "started":
+		return "started"
+	if result == "unavailable":
+		return "unavailable"
+	return "failed"
+
+
+func save_image(bytes: PackedByteArray) -> String:
+	if _busy:
+		return "busy"
+	if bytes.is_empty():
+		return "failed"
+	if not Engine.has_singleton("JavaScriptBridge"):
+		return _download_local(bytes)
+	_install_js()
+	var js := Engine.get_singleton("JavaScriptBridge")
+	var window: Variant = js.get_interface("window")
+	if window == null:
+		return _download_local(bytes)
+	window.__reefrunSharePng = Marshalls.raw_to_base64(bytes)
+	var result := str(js.eval("window.__reefrunSavePng(window.__reefrunSharePng)", true))
+	window.__reefrunSharePng = ""
+	if result == "saved":
+		return "saved"
+	return "failed"
+
+
 func _download_local(bytes: PackedByteArray) -> String:
 	var path := "user://reefrun-run.png"
 	var file := FileAccess.open(path, FileAccess.WRITE)
@@ -55,6 +96,7 @@ func _install_js() -> void:
 		return
 	var js := Engine.get_singleton("JavaScriptBridge")
 	_js_done = js.create_callback(_on_js_share_done)
+	_js_utility = js.create_callback(_on_js_utility)
 	js.eval(
 		"""
 		(function(){
@@ -69,6 +111,25 @@ func _install_js() -> void:
 				for (var i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
 				return bytes;
 			}
+			window.__reefrunSavePng = function(b64){
+				return downloadPng(b64);
+			};
+			window.__reefrunCopyImage = function(b64){
+				if (!b64 || !navigator.clipboard || typeof ClipboardItem === 'undefined') return 'unavailable';
+				try {
+					var bytes = b64ToBytes(b64);
+					var blob = new Blob([bytes], { type: 'image/png' });
+					var item = new ClipboardItem({ 'image/png': blob });
+					navigator.clipboard.write([item]).then(function(){
+						if (window.__reefrunOnUtility) window.__reefrunOnUtility('copied');
+					}).catch(function(){
+						if (window.__reefrunOnUtility) window.__reefrunOnUtility('failed');
+					});
+					return 'started';
+				} catch (e) {
+					return 'unavailable';
+				}
+			};
 			function downloadPng(b64){
 				try {
 					var a = document.createElement('a');
@@ -134,6 +195,7 @@ func _install_js() -> void:
 	var window: Variant = js.get_interface("window")
 	if window != null:
 		window.__reefrunOnShareDone = _js_done
+		window.__reefrunOnUtility = _js_utility
 	_installed = true
 
 
@@ -143,3 +205,10 @@ func _on_js_share_done(args: Array) -> void:
 	if not args.is_empty():
 		status = str(args[0])
 	share_finished.emit(status)
+
+
+func _on_js_utility(args: Array) -> void:
+	var status := "failed"
+	if not args.is_empty():
+		status = str(args[0])
+	utility_finished.emit(status)

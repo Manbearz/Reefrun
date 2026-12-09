@@ -7,6 +7,7 @@ const GhostMatchScript := preload("res://scripts/ghost_match.gd")
 const CourseBuilderScript := preload("res://scripts/course_builder.gd")
 const ShareServiceScript := preload("res://scripts/share/share_service.gd")
 const ReferralRulesScript := preload("res://scripts/share/referral_rules.gd")
+const StoreLinksScript := preload("res://scripts/share/store_links.gd")
 const MissionOverlayScript := preload("res://scripts/daily_missions_overlay.gd")
 const ButtonFeedbackScript := preload("res://scripts/button_feedback.gd")
 
@@ -203,6 +204,7 @@ var _share_service: Node
 var _share_layer: CanvasLayer
 var _share_share_btn: Button
 var _share_progress: SpriteText
+var _share_note: SpriteText
 var _wipe_again: Button
 var _wipe_share: TextureButton
 var _wipe_menu: TextureButton
@@ -2414,7 +2416,10 @@ func _open_share_overlay() -> void:
 		true
 	)
 	_share_layer.add_child(_share_progress)
+	_add_share_tools(card_pos.y + card_size.y)
 	_bind_share_rewards()
+	if _share_service and _share_service.has_signal("utility_finished") and not _share_service.utility_finished.is_connected(_on_share_utility):
+		_share_service.utility_finished.connect(_on_share_utility)
 	var backend := get_node_or_null("/root/Backend")
 	if backend and backend.has_method("refresh_share_rewards") and not DiveTestMode.engaged():
 		backend.refresh_share_rewards()
@@ -2424,7 +2429,10 @@ func _close_share_overlay(restore_wipe := true) -> void:
 	_share_busy = false
 	_share_share_btn = null
 	_share_progress = null
+	_share_note = null
 	_unbind_share_rewards()
+	if _share_service and _share_service.has_signal("utility_finished") and _share_service.utility_finished.is_connected(_on_share_utility):
+		_share_service.utility_finished.disconnect(_on_share_utility)
 	if _share_layer and is_instance_valid(_share_layer):
 		_share_layer.queue_free()
 	_share_layer = null
@@ -2543,7 +2551,7 @@ func _share_card_pressed() -> void:
 	if _share_service == null:
 		_on_share_finished("failed")
 		return
-	var message := ReferralRulesScript.run_share_message(score, GameSession.referral_code)
+	var message := StoreLinksScript.result_message(score, GameSession.match_mode == GameSession.MODE_DAILY)
 	var status := str(_share_service.share_image(png, message))
 	if status == "busy" or status.is_empty():
 		_on_share_finished(status)
@@ -2566,6 +2574,109 @@ func _unbind_share_rewards() -> void:
 func _on_share_rewards_changed() -> void:
 	if _share_progress and is_instance_valid(_share_progress):
 		_share_progress.set_value(ReferralRulesScript.progress_label(GameSession.share_reward_qualified))
+
+
+func _add_share_tools(card_bottom: float) -> void:
+	_share_note = SpriteTextScript.new()
+	_share_note.position = Vector2(16, card_bottom + 6)
+	_share_note.configure("", 14, Vector2(RR.VIEW_W - 32, 22), HORIZONTAL_ALIGNMENT_CENTER, false, true)
+	_share_layer.add_child(_share_note)
+	var labels: PackedStringArray = PackedStringArray(["COPY IMAGE", "SAVE"])
+	if StoreLinksScript.download_url() != "":
+		labels.insert(1, "COPY LINK")
+	var width := 156.0
+	var gap := 8.0
+	var row := labels.size() * width + maxf(0, labels.size() - 1) * gap
+	var x := (RR.VIEW_W - row) * 0.5
+	var y := card_bottom + 32
+	for label in labels:
+		var handler := _copy_share_image
+		if label == "COPY LINK":
+			handler = _copy_download_link
+		elif label == "SAVE":
+			handler = _save_share_image
+		var button := _share_tool_button(label, Vector2(x, y), handler)
+		_share_layer.add_child(button)
+		x += width + gap
+
+
+func _share_tool_button(label: String, at: Vector2, handler: Callable) -> Button:
+	var button := Button.new()
+	button.flat = true
+	button.focus_mode = Control.FOCUS_NONE
+	button.position = at
+	button.size = Vector2(156, 32)
+	button.pressed.connect(handler)
+	var text := SpriteTextScript.new()
+	text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	text.configure(label, 13, Vector2(156, 24), HORIZONTAL_ALIGNMENT_CENTER, false, true)
+	button.add_child(text)
+	return button
+
+
+func _share_tools_allowed() -> bool:
+	return _share_open() and not _share_busy and (_share_service == null or not _share_service.is_busy())
+
+
+func _set_share_note(line: String) -> void:
+	if _share_note and is_instance_valid(_share_note):
+		_share_note.set_value(line)
+
+
+func _copy_share_image() -> void:
+	if not _share_tools_allowed() or _share_service == null:
+		return
+	var png := _capture_share_card_png()
+	var status := str(_share_service.copy_image(png))
+	var unavailable := "IMAGE COPY IS NOT AVAILABLE HERE"
+	if OS.has_feature("ios") or OS.has_feature("android"):
+		unavailable = "USE THE SHARE SHEET TO COPY THE IMAGE"
+	_note_for_tool(status, "IMAGE COPIED", "COULD NOT COPY THE IMAGE", unavailable)
+
+
+func _copy_download_link() -> void:
+	if not _share_tools_allowed() or _share_service == null:
+		return
+	var url := StoreLinksScript.download_url()
+	if url == "":
+		_set_share_note("NO DOWNLOAD LINK")
+		return
+	var status := str(_share_service.copy_text(url))
+	_note_for_tool(status, "LINK COPIED", "COULD NOT COPY THE LINK", "COULD NOT COPY THE LINK")
+
+
+func _save_share_image() -> void:
+	if not _share_tools_allowed() or _share_service == null:
+		return
+	var png := _capture_share_card_png()
+	var status := str(_share_service.save_image(png))
+	if status == "unavailable" and OS.has_feature("ios"):
+		_set_share_note("CHOOSE SAVE IMAGE IN THE SHARE SHEET")
+		_share_card_pressed()
+		return
+	_note_for_tool(status, "IMAGE SAVED", "COULD NOT SAVE THE IMAGE", "CHOOSE SAVE IMAGE IN THE SHARE SHEET")
+
+
+func _note_for_tool(status: String, ok_line: String, fail_line: String, unavailable_line: String) -> void:
+	if status == "busy":
+		return
+	if status == "copied" or status == "saved":
+		_set_share_note(ok_line)
+	elif status == "unavailable":
+		_set_share_note(unavailable_line)
+	elif status == "started":
+		_set_share_note("")
+	else:
+		_set_share_note(fail_line)
+
+
+func _on_share_utility(status: String) -> void:
+	if status == "copied":
+		_set_share_note("IMAGE COPIED")
+	elif status == "saved":
+		_set_share_note("IMAGE SAVED")
+	elif status == "failed":
+		_set_share_note("COULD NOT FINISH")
 
 
 func _on_share_finished(_status: String) -> void:

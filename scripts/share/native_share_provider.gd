@@ -2,12 +2,15 @@ extends ShareProvider
 
 # Android opens the system Sharesheet through the built-in AndroidRuntime and
 # Godot's FileProvider. iOS presents UIActivityViewController through the
-# SharePlugin library in res://ios/plugins. Desktop saves the card and does
-# not present a native share sheet.
+# SharePlugin library in res://ios/plugins. The sheet lists the apps the
+# phone has installed. This file does not name those apps and does not open
+# a browser. Desktop writes one PNG and does not launch a viewer.
+# Some targets keep the picture and drop the text. Copy Link is separate.
 
 const _PNG_PATH := "user://reefrun-run.png"
 
 var _busy := false
+var _utility_busy := false
 var _last_status := ""
 var _sheet_open := false
 var _saw_background := false
@@ -23,11 +26,11 @@ func _ready() -> void:
 
 
 func is_busy() -> bool:
-	return _busy
+	return _busy or _utility_busy
 
 
 func share_image(bytes: PackedByteArray, message: String = "") -> String:
-	if _busy:
+	if _busy or _utility_busy:
 		return "busy"
 	if bytes.is_empty():
 		share_finished.emit("failed")
@@ -205,21 +208,134 @@ func _on_ios_failed(_error_message: String) -> void:
 	_complete("failed")
 
 
+func copy_image(bytes: PackedByteArray) -> String:
+	if _busy or _utility_busy:
+		return "busy"
+	if bytes.is_empty():
+		return "failed"
+	if OS.has_feature("android"):
+		return _android_utility(bytes, "copy")
+	return "unavailable"
+
+
+func save_image(bytes: PackedByteArray) -> String:
+	if _busy or _utility_busy:
+		return "busy"
+	if bytes.is_empty():
+		return "failed"
+	if OS.has_feature("ios"):
+		return "unavailable"
+	if OS.has_feature("android"):
+		return _android_utility(bytes, "save")
+	if _write_png(bytes).is_empty():
+		return "failed"
+	return "saved"
+
+
 func _share_desktop(bytes: PackedByteArray, message: String) -> String:
 	if message.strip_edges() != "" and DisplayServer.get_name() != "headless":
 		DisplayServer.clipboard_set(message)
-	var file := FileAccess.open(_PNG_PATH, FileAccess.WRITE)
-	if file == null:
+	if _write_png(bytes).is_empty():
 		share_finished.emit("failed")
 		return "failed"
-	file.store_buffer(bytes)
-	file.close()
-	if DisplayServer.get_name() != "headless":
-		var abs_path := ProjectSettings.globalize_path(_PNG_PATH)
-		if not abs_path.is_empty():
-			OS.shell_open(abs_path)
 	share_finished.emit("saved")
 	return "saved"
+
+
+func _android_utility(bytes: PackedByteArray, action: String) -> String:
+	var abs_path := _write_png(bytes)
+	if abs_path.is_empty() or not Engine.has_singleton("AndroidRuntime"):
+		return "failed"
+	var runtime: Object = Engine.get_singleton("AndroidRuntime")
+	if runtime == null or not runtime.has_method("getActivity") or not runtime.has_method("createRunnableFromGodotCallable"):
+		return "failed"
+	var activity: Object = runtime.getActivity()
+	if activity == null:
+		return "failed"
+	_utility_busy = true
+	var task := _run_android_utility.bind(runtime, activity, abs_path, action)
+	activity.runOnUiThread(runtime.createRunnableFromGodotCallable(task))
+	return "started"
+
+
+func _run_android_utility(runtime: Object, activity: Object, abs_path: String, action: String) -> void:
+	var status := "failed"
+	if action == "save":
+		status = "saved" if _save_android_media(runtime, abs_path) else "failed"
+	elif action == "copy":
+		status = "copied" if _copy_android_image(runtime, abs_path) else "failed"
+	call_deferred("_finish_utility", status)
+
+
+func _finish_utility(status: String) -> void:
+	_utility_busy = false
+	utility_finished.emit(status)
+
+
+func _save_android_media(runtime: Object, abs_path: String) -> bool:
+	if not runtime.has_method("getApplicationContext"):
+		return false
+	var context: Object = runtime.getApplicationContext()
+	var java := _java_wrapper()
+	if context == null or java == null:
+		return false
+	_clear_java_exception()
+	var resolver: Object = context.getContentResolver()
+	var Values: Object = java.wrap("android.content.ContentValues")
+	var values: Object = Values.ContentValues()
+	if resolver == null or values == null or _java_failed():
+		return false
+	values.put("mime_type", "image/png")
+	values.put("_display_name", "reefrun-run.png")
+	values.put("relative_path", "Pictures/ReefRun")
+	values.put("is_pending", 1)
+	var Images: Object = java.wrap("android.provider.MediaStore$Images$Media")
+	var uri: Object = resolver.insert(Images.EXTERNAL_CONTENT_URI, values)
+	if uri == null or _java_failed():
+		return false
+	var output: Object = resolver.openOutputStream(uri)
+	var FileInput: Object = java.wrap("java.io.FileInputStream")
+	var input: Object = FileInput.FileInputStream(abs_path)
+	if output == null or input == null or _java_failed():
+		return false
+	var Channels: Object = java.wrap("java.nio.channels.Channels")
+	var out_channel: Object = Channels.newChannel(output)
+	var in_channel: Object = input.getChannel()
+	if out_channel == null or in_channel == null or _java_failed():
+		input.close()
+		output.close()
+		return false
+	out_channel.transferFrom(in_channel, 0, in_channel.size())
+	in_channel.close()
+	out_channel.close()
+	input.close()
+	output.close()
+	if _java_failed():
+		return false
+	var done: Object = Values.ContentValues()
+	done.put("is_pending", 0)
+	resolver.update(uri, done, null, null)
+	return not _java_failed()
+
+
+func _copy_android_image(runtime: Object, abs_path: String) -> bool:
+	if not runtime.has_method("getApplicationContext"):
+		return false
+	var context: Object = runtime.getApplicationContext()
+	var uri: Object = _android_image_uri(runtime, abs_path)
+	var java := _java_wrapper()
+	if context == null or uri == null or java == null:
+		return false
+	_clear_java_exception()
+	var clipboard: Object = context.getSystemService("clipboard")
+	var ClipData: Object = java.wrap("android.content.ClipData")
+	if clipboard == null or ClipData == null or _java_failed():
+		return false
+	var clip: Object = ClipData.newUri(context.getContentResolver(), "ReefRun", uri)
+	if clip == null or _java_failed():
+		return false
+	clipboard.setPrimaryClip(clip)
+	return not _java_failed()
 
 
 func _write_png(bytes: PackedByteArray) -> String:
