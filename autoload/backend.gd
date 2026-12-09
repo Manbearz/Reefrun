@@ -323,14 +323,6 @@ func delete_account() -> Dictionary:
 	)
 	var body: Dictionary = result.get("data", {}) if typeof(result.get("data", null)) == TYPE_DICTIONARY else {}
 	var decision := AccountDeletion.decide(int(result.get("status", 0)), body, _is_transport_failure(result))
-	if AccountDeletion.lapsed_receipt_releases_device(
-		int(result.get("status", 0)),
-		body,
-		GameSession.account_deletion_phase,
-		GameSession.account_deletion_started_unix,
-		int(Time.get_unix_time_from_system())
-	):
-		decision = AccountDeletion.CONFIRMED
 	out.recorded = GameSession.record_account_deletion_decision(decision)
 	out.decision = decision
 	out.phase = GameSession.account_deletion_phase

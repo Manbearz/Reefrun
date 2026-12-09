@@ -13,7 +13,8 @@
 //
 // The receipt table is created by tools/supabase/production_release_migration.sql.
 // Confirmed rows keep the hash and clear user_id. Hashes older than 180 days
-// are deleted. Unconfirmed rows are not deleted on a timer.
+// are deleted. Unconfirmed rows are not deleted on a timer. receipt_absent
+// does not clear the device.
 
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 

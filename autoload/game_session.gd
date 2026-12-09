@@ -645,9 +645,20 @@ func acknowledge_account_deletion_notice() -> void:
 	defer_new_account = false
 
 
+func reset_device_without_server_confirmation() -> bool:
+	# Player-authorized. This does not mean the server account was deleted.
+	if _profile_hold or account_deletion_phase != AccountDeletion.PHASE_AMBIGUOUS:
+		return false
+	return _clear_local_account(AccountDeletion.DEVICE_RESET, AccountDeletion.PHASE_AMBIGUOUS)
+
+
 func finish_confirmed_account_wipe() -> bool:
 	if _profile_hold or account_deletion_phase != AccountDeletion.PHASE_WIPE:
 		return false
+	return _clear_local_account(AccountDeletion.CONFIRMED, AccountDeletion.PHASE_WIPE)
+
+
+func _clear_local_account(notice: String, restore_phase: String) -> bool:
 	fish_index = 0
 	coins = 0
 	owned_fish = PackedInt32Array()
@@ -692,16 +703,20 @@ func finish_confirmed_account_wipe() -> bool:
 	mission_board = {}
 	last_score = 0
 	var started_unix := account_deletion_started_unix
+	var receipt := account_deletion_receipt
 	account_deletion_phase = AccountDeletion.PHASE_NONE
-	account_deletion_notice = AccountDeletion.CONFIRMED
+	account_deletion_notice = notice
 	account_deletion_receipt = ""
 	account_deletion_started_unix = 0
 	defer_new_account = true
 	_disk_cfg = ConfigFile.new()
 	_save()
 	if _save_dirty:
-		account_deletion_phase = AccountDeletion.PHASE_WIPE
+		account_deletion_phase = restore_phase
 		account_deletion_started_unix = started_unix
+		if restore_phase == AccountDeletion.PHASE_AMBIGUOUS:
+			account_deletion_receipt = receipt
+			account_deletion_notice = ""
 		defer_new_account = true
 		return false
 	_erase_deleted_account_files()

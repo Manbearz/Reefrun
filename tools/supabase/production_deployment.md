@@ -33,7 +33,7 @@ Keep the dashboard backup and the dump until a later backup exists after the new
 
 In the Supabase SQL editor, paste and run `production_release_preflight.sql`. It only selects.
 
-The first result is the live PostgreSQL version. The migration was executed on PostgreSQL 15.20 and does not use PostgreSQL 19-only syntax. `EXECUTE FUNCTION` on the stale-token trigger requires PostgreSQL 14 or newer, which 15 and 17 both provide. If the major version in that first result is not 15, stop and re-run `tools/supabase/run_isolated_migration.ps1` with `REEFRUN_PG_BIN` pointed at that major version before applying the migration.
+The live project is PostgreSQL 17.11 (`server_version_num` 170011). The migration was executed on PostgreSQL 17.11 and does not use PostgreSQL 19-only syntax. `EXECUTE FUNCTION` on the stale-token trigger requires PostgreSQL 14 or newer. If a later preflight reports a major version other than 17, stop and re-run `tools/supabase/run_isolated_migration.ps1` with `REEFRUN_PG_BIN` pointed at that major version before applying the migration.
 
 Every row of the second result must have `ok = true`. In particular `pgcrypto` and `extensions_present` must be true. This migration does not install pgcrypto, pg_cron, or pg_net.
 
@@ -75,11 +75,11 @@ In the dashboard, confirm the function's "Enforce JWT verification" control is o
 
 - The raw receipt stays on the device. The server stores its SHA-256.
 - `user_id` is stored only until the deletion is confirmed, then cleared. A confirmed row is the hash and `confirmed_at`.
-- Confirmed hashes older than 180 days are deleted. Unconfirmed rows are not deleted on a timer.
-- An expired token still receives `200` while that confirmed hash exists, including after `user_id` is cleared.
+- Confirmed hashes older than 180 days are deleted. Unconfirmed rows are not deleted on a timer. Deleting an aged hash does not clear a device.
+- An expired token still receives `200` while that confirmed hash exists, including after `user_id` is cleared. That `200` is the only response that lets the client wipe the local save and say the account is deleted.
 - A verified-missing user with no receipt stays `401`. A generic missing user is not treated as deletion.
 - A confirmed hash does not delete a different signed-in account.
-- If the server answers `401` with `receipt_absent` and the device has been in the deletion flow for 180 days, the device clears its local save. That is the escape after the hash has aged out, and it is also the escape when the original request never reached the server. In that second case the auth user can still exist. The device is not left blocked forever.
+- `401` with `receipt_absent` does not clear the local save, at any age. The account sheet says the deletion was not confirmed and the account may still exist. The player can try the server again, or choose Reset device and then confirm Reset now. That device reset clears only the local save. Its notice says the server did not confirm deletion. It is not the confirmed-deletion notice.
 
 ### Temporary project for the GoTrue tests — manual
 
@@ -92,7 +92,7 @@ These cases were not run against GoTrue from this checkout. Deno and a hosted Go
 5. In Authentication, create two disposable users, A and B. Do not import production users.
 6. Sign in as A and call `POST /functions/v1/delete-account` with `{"receipt_key":"<64 lowercase hex>"}` and A's access token. Expect `200`, `deleted: true`. A's profile and player-owned rows that reference `profiles` on delete cascade must be gone. A's auth user must be gone.
 7. Repeat the same receipt with the same token, or with an expired access token. Expect `200` and `already_deleted: true`. Drop the network after the first `200` and retry: the second response is still confirmation, and only then does the client wipe the local save.
-8. Call with an expired token and a receipt that was never stored. Expect `401` and `reason: receipt_absent`. The client stays unresolved. It does not wipe.
+8. Call with an expired token and a receipt that was never stored. Expect `401` and `reason: receipt_absent`. The client stays unresolved. It does not wipe. A local reset happens only after the player chooses Reset device and confirms it, and that result must not be reported as a deleted server account.
 9. Send two concurrent requests for one new user and one new receipt. One deletion succeeds. The other is `200` already deleted, or `403` if it presents a different user's receipt. Neither response may delete a second account.
 10. Send a 63-character receipt and a non-hex receipt. Expect `400`. Send a well-formed receipt that was never issued to that user and belongs to the other user. Expect `403`.
 11. Sign in as B and present A's confirmed receipt. Expect `200` with no second deletion, or `403` if A's user id is still on the unconfirmed row. B's auth user must still exist.

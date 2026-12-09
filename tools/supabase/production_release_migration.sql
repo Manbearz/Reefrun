@@ -1371,7 +1371,8 @@ $fn$;
 -- Deletion receipts. The raw receipt is not stored. Service role only.
 -- user_id is kept only until the deletion is confirmed, then cleared.
 -- A confirmed hash is kept for 180 days so an expired token can still finish
--- the local wipe. Unconfirmed rows are not deleted on a timer.
+-- the local wipe after a confirmed response. A missing hash does not clear
+-- the device. Unconfirmed rows are not deleted on a timer.
 -- ---------------------------------------------------------------------------
 
 create table if not exists public.account_deletion_receipts (

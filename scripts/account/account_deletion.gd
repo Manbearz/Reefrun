@@ -12,11 +12,8 @@ const PHASE_WIPE := "wipe"
 const CONFIRMED := "confirmed"
 const AMBIGUOUS := "ambiguous"
 const REJECTED := "rejected"
-
-# Confirmed receipt hashes are kept this long, then deleted. The hash is not
-# the raw receipt and the user id is cleared at confirmation. Unconfirmed
-# rows stay until the deletion finishes.
-const RECEIPT_RETENTION_SEC := 180 * 24 * 60 * 60
+# The player cleared this device. The server account was not confirmed deleted.
+const DEVICE_RESET := "device_reset"
 
 
 static func normalize_loaded_phase(phase: String) -> String:
@@ -140,16 +137,3 @@ static func server_plan(identity: String, user_id: String, receipt_key: String, 
 			"target_user": receipt_user,
 		}
 	return rejected
-
-
-# After the confirmed hash has aged out, a device that still holds its local
-# receipt and has been waiting at least that long can clear itself. A missing
-# hash before that window is not treated as deletion.
-static func lapsed_receipt_releases_device(status: int, body: Dictionary, phase: String, started_unix: int, now_unix: int) -> bool:
-	if phase != PHASE_DELETING and phase != PHASE_AMBIGUOUS and phase != PHASE_WIPE:
-		return false
-	if status != 401 or str(body.get("reason", "")) != "receipt_absent":
-		return false
-	if started_unix <= 0 or now_unix < started_unix:
-		return false
-	return now_unix - started_unix >= RECEIPT_RETENTION_SEC

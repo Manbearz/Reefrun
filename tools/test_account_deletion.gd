@@ -48,15 +48,20 @@ func _run() -> void:
 	failed = _check("expired_token_recovers_from_the_receipt", int(expired.get("status", 0)) == 200 and bool(expired.get("deleted", false))) or failed
 	failed = _check("cleared_user_id_still_confirms", int(cleared.get("status", 0)) == 200 and str(cleared.get("action", "")) == "none") or failed
 	failed = _check("confirmed_hash_does_not_delete_a_new_account", str(new_session.get("action", "")) == "none" and bool(new_session.get("already_deleted", false))) or failed
-	failed = _check("recent_missing_receipt_keeps_the_device", not AccountDeletion.lapsed_receipt_releases_device(401, {"reason": "receipt_absent"}, AccountDeletion.PHASE_AMBIGUOUS, 1_000, 1_000 + 10 * 24 * 60 * 60)) or failed
-	failed = _check("aged_missing_receipt_releases_the_device", AccountDeletion.lapsed_receipt_releases_device(401, {"reason": "receipt_absent"}, AccountDeletion.PHASE_DELETING, 1_000, 1_000 + AccountDeletion.RECEIPT_RETENTION_SEC)) or failed
+	var absent := AccountDeletion.decide(401, {"ok": false, "deleted": false, "reason": "receipt_absent"}, false)
+	failed = _check("receipt_absent_is_not_deletion", absent == AccountDeletion.REJECTED) or failed
+	failed = _check("device_reset_is_not_server_deletion", AccountDeletion.DEVICE_RESET != AccountDeletion.CONFIRMED) or failed
 	failed = _check("forged_token_without_receipt_is_rejected", int(forged.get("status", 0)) == 401 and not bool(forged.get("deleted", true))) or failed
 	failed = _check("expired_pending_receipt_finishes_the_same_account", str(pending_after_expiry.get("action", "")) == "finish_receipt" and str(pending_after_expiry.get("target_user", "")) == "user-a") or failed
 	failed = _check("short_receipt_is_rejected", int(short_key.get("status", 0)) == 400) or failed
 	var session_src := FileAccess.get_file_as_string("res://autoload/game_session.gd")
+	var backend_src := FileAccess.get_file_as_string("res://autoload/backend.gd")
+	var sheet_src := FileAccess.get_file_as_string("res://scenes/menu/account_sheet.gd")
 	var function_src := FileAccess.get_file_as_string("res://supabase/functions/delete-account/index.ts")
 	failed = _check("receipt_uses_32_random_bytes", session_src.find("generate_random_bytes(32)") >= 0) or failed
 	failed = _check("confirmed_receipts_age_out_without_a_thirty_day_delete", function_src.find("30 * 24") < 0 and function_src.find("180 * 24 * 60 * 60") >= 0 and function_src.find("user_id: null") >= 0) or failed
+	failed = _check("missing_receipt_does_not_wipe", backend_src.find("lapsed_receipt_releases_device") < 0 and backend_src.find("receipt_absent") < 0) or failed
+	failed = _check("sheet_explains_unconfirmed_deletion", sheet_src.find("may still exist") >= 0 and sheet_src.find("reset_device_without_server_confirmation") >= 0) or failed
 	var session := root.get_node("GameSession")
 	session.player_id = "11111111-1111-1111-1111-111111111111"
 	session.coins = 40
@@ -91,6 +96,22 @@ func _run() -> void:
 	failed = _check("wipe_is_on_disk", stored_coins == 0 and stored_phase == "" and stored_receipt == "") or failed
 	session.acknowledge_account_deletion_notice()
 	failed = _check("dismiss_allows_a_future_account", not session.deletion_blocks_new_account()) or failed
+	session.player_id = "22222222-2222-2222-2222-222222222222"
+	session.coins = 40
+	session.best_score = 9
+	session.account_deletion_phase = AccountDeletion.PHASE_NONE
+	session.account_deletion_notice = ""
+	session.account_deletion_receipt = receipt_key
+	session.defer_new_account = false
+	failed = _check("reset_requires_the_unconfirmed_phase", not session.reset_device_without_server_confirmation() and session.coins == 40 and session.player_id.begins_with("2222")) or failed
+	session.account_deletion_phase = AccountDeletion.PHASE_AMBIGUOUS
+	session.account_deletion_notice = AccountDeletion.REJECTED
+	session.defer_new_account = true
+	var reset: bool = session.reset_device_without_server_confirmation()
+	failed = _check("explicit_reset_clears_the_device", reset and session.coins == 0 and session.player_id == "" and session.account_deletion_phase == AccountDeletion.PHASE_NONE) or failed
+	failed = _check("explicit_reset_does_not_claim_server_deletion", session.account_deletion_notice == AccountDeletion.DEVICE_RESET) or failed
+	session.acknowledge_account_deletion_notice()
+	failed = _check("dismiss_reset_allows_a_future_account", not session.deletion_blocks_new_account()) or failed
 	if failed:
 		push_error("[account-deletion] FAILED")
 	else:
