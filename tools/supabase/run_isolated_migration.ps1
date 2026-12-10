@@ -134,6 +134,68 @@ where idempotency_key = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee4';
 		Write-Output "RACE FAILED: expected 3 started attempts after the concurrent fourth start"
 		exit 1
 	}
+
+	Invoke-Psql $psql ($common + @("-f", (Join-Path $sqlDir "isolated_rate_setup.sql")))
+	$rateHoldOut = Join-Path $env:TEMP "reefrun-rate-hold.txt"
+	$rateHoldErr = Join-Path $env:TEMP "reefrun-rate-hold.err"
+	$rateHold = Start-Process -FilePath $psql -ArgumentList ($common + @("-f", (Join-Path $sqlDir "isolated_rate_hold.sql"))) -RedirectStandardOutput $rateHoldOut -RedirectStandardError $rateHoldErr -PassThru -NoNewWindow
+	$rateLocked = $false
+	for ($i = 0; $i -lt 20; $i++) {
+		Start-Sleep -Milliseconds 250
+		$rateLocks = & $psql @common -tA -c "select count(*) from pg_locks where locktype = 'advisory'"
+		if ($rateLocks -match "^[1-9]") { $rateLocked = $true; break }
+	}
+	if (-not $rateLocked) {
+		Write-Output "RATE: the holding session did not take an advisory lock"
+		Get-Content $rateHoldOut -ErrorAction SilentlyContinue
+		Get-Content $rateHoldErr -ErrorAction SilentlyContinue
+		exit 1
+	}
+	$rateWaitFile = Join-Path $env:TEMP "reefrun-rate-wait.sql"
+	@(
+		"select set_config('reefrun.uid', '66666666-6666-4666-8666-666666666666', false);",
+		"select public.reefrun_rate_allow('66666666-6666-4666-8666-666666666666'::uuid, 'rate_probe', 3, interval '10 minutes');"
+	) | Set-Content -Path $rateWaitFile -Encoding ascii
+	$rateWait = & $psql @common -tA -f $rateWaitFile
+	$rateWaitText = (@($rateWait) | Select-Object -Last 1).ToString().Trim()
+	$rateHold.WaitForExit()
+	$rateHold.Refresh()
+	if ($null -ne $rateHold.ExitCode -and $rateHold.ExitCode -ne 0) {
+		Write-Output "RATE HOLD EXIT $($rateHold.ExitCode)"
+		Get-Content $rateHoldOut -ErrorAction SilentlyContinue
+		Get-Content $rateHoldErr -ErrorAction SilentlyContinue
+		exit 1
+	}
+	$rateRows = & $psql @common -tA -c "select count(*) from public.reefrun_write_log where player_id = '66666666-6666-4666-8666-666666666666' and action = 'rate_probe'"
+	Write-Output "RATE wait=$rateWaitText rows=$($rateRows.Trim())"
+	if ($rateWaitText -ne "f" -or $rateRows.Trim() -ne "3") {
+		Write-Output "RATE FAILED: the last slot was taken by both sessions"
+		exit 1
+	}
+
+	if ($ownedCluster) {
+		& $createdb -h 127.0.0.1 -p $port -U reefrun reefrun_fresh_baseline
+		if ($LASTEXITCODE -ne 0) { throw "fresh baseline createdb failed" }
+		$fresh = @("-v", "ON_ERROR_STOP=1", "-d", "postgresql://reefrun@127.0.0.1:$port/reefrun_fresh_baseline")
+		$prelude = Join-Path $env:TEMP "reefrun-fresh-prelude.sql"
+		@(
+			"create schema if not exists extensions;",
+			"create schema if not exists auth;",
+			"create table if not exists auth.users (id uuid primary key);",
+			"create extension if not exists pgcrypto with schema extensions;",
+			"create or replace function auth.uid() returns uuid language sql stable as `$`$ select nullif(current_setting('reefrun.uid', true), '')::uuid; `$`$;",
+			"do `$roles`$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if; if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin bypassrls; end if; end `$roles`$;"
+		) | Set-Content -Path $prelude -Encoding ascii
+		Invoke-Psql $psql ($fresh + @("-f", $prelude))
+		Invoke-Psql $psql ($fresh + @("-f", (Join-Path $sqlDir "temporary_project_baseline.sql")))
+		Invoke-Psql $psql ($fresh + @("-f", (Join-Path $sqlDir "production_release_migration.sql")))
+		$freshResult = & $psql @fresh -tA -c "select case when (select count(*) from public.profiles) <> 0 then 'profiles not empty' when (select layout_cutover_date is null from public.reefrun_release_config where id = 1) is not true then 'cutover approved' when not has_table_privilege('service_role', 'public.account_deletion_receipts', 'select') then 'service_role select missing' when not has_table_privilege('service_role', 'public.account_deletion_receipts', 'insert') then 'service_role insert missing' when not has_table_privilege('service_role', 'public.account_deletion_receipts', 'update') then 'service_role update missing' when not has_table_privilege('service_role', 'public.account_deletion_receipts', 'delete') then 'service_role delete missing' when has_table_privilege('anon', 'public.account_deletion_receipts', 'select') then 'anon can select receipts' when has_table_privilege('authenticated', 'public.account_deletion_receipts', 'insert') then 'authenticated can insert receipts' else 'FRESH_BASELINE_OK' end;"
+		Write-Output "FRESH $($freshResult.Trim())"
+		if ($freshResult.Trim() -ne "FRESH_BASELINE_OK") {
+			throw "fresh project baseline did not accept the release migration"
+		}
+	}
+
 	Write-Output "ISOLATED MIGRATION PASSED"
 	exit 0
 }

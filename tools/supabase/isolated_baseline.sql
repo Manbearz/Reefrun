@@ -13,10 +13,16 @@ begin
 	if not exists (select 1 from pg_roles where rolname = 'authenticated') then
 		create role authenticated nologin;
 	end if;
+	-- Local stand-in only. Hosted Supabase already has service_role and
+	-- BYPASSRLS. This file is not applied to a hosted project, and the
+	-- migration does not create or alter that role.
+	if not exists (select 1 from pg_roles where rolname = 'service_role') then
+		create role service_role nologin bypassrls;
+	end if;
 end
 $roles$;
 
-grant usage on schema public to anon, authenticated;
+grant usage on schema public to anon, authenticated, service_role;
 
 create schema if not exists auth;
 

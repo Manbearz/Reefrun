@@ -40,6 +40,18 @@ select 'daily_index_replaced',
 	'four-column daily index is the only daily unique index';
 
 insert into isolated_results (name, ok, detail)
+select 'write_log_cascades_from_profile',
+	exists (
+		select 1
+		from pg_constraint
+		where conrelid = 'public.reefrun_write_log'::regclass
+			and contype = 'f'
+			and confrelid = 'public.profiles'::regclass
+			and confdeltype = 'c'
+	),
+	'player_id references profiles on delete cascade';
+
+insert into isolated_results (name, ok, detail)
 select 'cutover_not_approved',
 	(select layout_cutover_date is null from public.reefrun_release_config where id = 1),
 	coalesce((select layout_cutover_date::text from public.reefrun_release_config where id = 1), 'null');
@@ -69,6 +81,28 @@ select 'client_cannot_execute_helpers',
 		and not has_table_privilege('authenticated', 'public.ghost_runs', 'insert'),
 	'approved RPCs only';
 
+insert into isolated_results (name, ok, detail)
+select 'rate_allow_locks_player_action',
+	pg_get_functiondef('public.reefrun_rate_allow(uuid, text, integer, interval)'::regprocedure) like '%reefrun-rate%'
+		and pg_get_functiondef('public.reefrun_rate_allow(uuid, text, integer, interval)'::regprocedure) like '%pg_advisory_xact_lock%',
+	'transaction advisory lock';
+
+insert into isolated_results (name, ok, detail)
+select 'receipt_grants_match_roles',
+	has_table_privilege('service_role', 'public.account_deletion_receipts', 'select')
+		and has_table_privilege('service_role', 'public.account_deletion_receipts', 'insert')
+		and has_table_privilege('service_role', 'public.account_deletion_receipts', 'update')
+		and has_table_privilege('service_role', 'public.account_deletion_receipts', 'delete')
+		and not has_table_privilege('anon', 'public.account_deletion_receipts', 'select')
+		and not has_table_privilege('anon', 'public.account_deletion_receipts', 'insert')
+		and not has_table_privilege('anon', 'public.account_deletion_receipts', 'update')
+		and not has_table_privilege('anon', 'public.account_deletion_receipts', 'delete')
+		and not has_table_privilege('authenticated', 'public.account_deletion_receipts', 'select')
+		and not has_table_privilege('authenticated', 'public.account_deletion_receipts', 'insert')
+		and not has_table_privilege('authenticated', 'public.account_deletion_receipts', 'update')
+		and not has_table_privilege('authenticated', 'public.account_deletion_receipts', 'delete'),
+	'local stand-in service_role; hosted role is the postflight on that project';
+
 do $score$
 declare
 	v_week text;
@@ -76,11 +110,41 @@ declare
 begin
 	perform set_config('reefrun.uid', '11111111-1111-4111-8111-111111111111', true);
 	perform public.submit_leaderboard_score(12, 'REEF');
+	insert into isolated_results values (
+		'first_submit_creates_profile_and_log',
+		exists (
+			select 1 from public.profiles
+			where id = '11111111-1111-4111-8111-111111111111' and display_name = 'YOU'
+		)
+		and exists (
+			select 1 from public.reefrun_write_log
+			where player_id = '11111111-1111-4111-8111-111111111111'
+				and action = 'submit_leaderboard_score'
+		),
+		'auth user had no profile before the submit'
+	);
 	select score into v_stored
 	from public.leaderboard_scores
 	where player_id = '11111111-1111-4111-8111-111111111111'::uuid
 		and period = 'weekly';
 	insert into isolated_results values ('two_argument_submit', v_stored = 12, coalesce(v_stored::text, 'none'));
+
+	insert into auth.users (id) values ('33333333-3333-4333-8333-333333333333');
+	insert into public.profiles (id, display_name)
+	values ('33333333-3333-4333-8333-333333333333', 'KEPT');
+	perform set_config('reefrun.uid', '33333333-3333-4333-8333-333333333333', true);
+	perform public.submit_leaderboard_score(8, 'EEL');
+	insert into isolated_results values (
+		'existing_profile_unchanged_by_rate_log',
+		(select display_name = 'KEPT' from public.profiles where id = '33333333-3333-4333-8333-333333333333')
+		and exists (
+			select 1 from public.reefrun_write_log
+			where player_id = '33333333-3333-4333-8333-333333333333'
+				and action = 'submit_leaderboard_score'
+		),
+		'display name stayed KEPT'
+	);
+	perform set_config('reefrun.uid', '11111111-1111-4111-8111-111111111111', true);
 
 	perform public.submit_leaderboard_score(10, 'KELP');
 	select score into v_stored
@@ -389,6 +453,56 @@ begin
 end
 $receipt$;
 
+do $receipt_roles$
+declare
+	v_anon_denied boolean := false;
+	v_auth_denied boolean := false;
+	v_service_ok boolean := false;
+	v_detail text := '';
+begin
+	begin
+		execute 'set local role anon';
+		perform 1 from public.account_deletion_receipts limit 1;
+		v_detail := 'anon select succeeded';
+	exception when insufficient_privilege then
+		v_anon_denied := true;
+		v_detail := sqlerrm;
+	end;
+	execute 'reset role';
+	insert into isolated_results values ('anon_cannot_read_receipts', v_anon_denied, v_detail);
+
+	begin
+		execute 'set local role authenticated';
+		perform 1 from public.account_deletion_receipts limit 1;
+		v_detail := 'authenticated select succeeded';
+	exception when insufficient_privilege then
+		v_auth_denied := true;
+		v_detail := sqlerrm;
+	end;
+	execute 'reset role';
+	insert into isolated_results values ('authenticated_cannot_read_receipts', v_auth_denied, v_detail);
+
+	begin
+		execute 'set local role service_role';
+		insert into public.account_deletion_receipts (receipt_hash, user_id)
+		values (repeat('ef', 32), '11111111-1111-4111-8111-111111111111');
+		v_service_ok := true;
+		v_detail := 'inserted';
+	exception when others then
+		v_service_ok := false;
+		v_detail := sqlerrm;
+	end;
+	execute 'reset role';
+	insert into isolated_results values (
+		'service_role_can_write_receipts',
+		v_service_ok and exists (
+			select 1 from public.account_deletion_receipts where receipt_hash = repeat('ef', 32)
+		),
+		v_detail
+	);
+end
+$receipt_roles$;
+
 do $token$
 begin
 	perform set_config('reefrun.uid', '99999999-9999-4999-8999-999999999999', true);
@@ -418,11 +532,21 @@ begin
 	perform set_config('reefrun.uid', '', true);
 	insert into public.profiles (id, display_name)
 	values ('44444444-4444-4444-8444-444444444444', 'KEEP');
+	insert into public.reefrun_write_log (player_id, action)
+	values ('44444444-4444-4444-8444-444444444444', 'submit_leaderboard_score');
 	delete from auth.users where id = '44444444-4444-4444-8444-444444444444';
 	insert into isolated_results values (
 		'service_role_cascade_deletes_profile',
 		not exists (select 1 from public.profiles where id = '44444444-4444-4444-8444-444444444444'),
 		'profile removed with auth.users'
+	);
+	insert into isolated_results values (
+		'write_log_removed_with_account',
+		not exists (
+			select 1 from public.reefrun_write_log
+			where player_id = '44444444-4444-4444-8444-444444444444'
+		),
+		'rate-limit rows removed with auth.users'
 	);
 end
 $token$;

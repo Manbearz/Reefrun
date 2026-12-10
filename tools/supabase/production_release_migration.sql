@@ -240,15 +240,34 @@ begin
 end;
 $fn$;
 
+-- player_id follows profiles, and profiles follows auth.users.
+-- deleteUser therefore removes these rows with the account.
 create table if not exists public.reefrun_write_log (
 	id bigint generated always as identity primary key,
-	player_id uuid not null,
+	player_id uuid not null references public.profiles (id) on delete cascade,
 	action text not null,
 	created_at timestamptz not null default pg_catalog.now()
 );
 
 create index if not exists reefrun_write_log_player_action
 	on public.reefrun_write_log (player_id, action, created_at desc);
+
+do $write_log_fk$
+begin
+	if not exists (
+		select 1
+		from pg_constraint
+		where conrelid = 'public.reefrun_write_log'::regclass
+			and contype = 'f'
+			and confrelid = 'public.profiles'::regclass
+			and confdeltype = 'c'
+	) then
+		alter table public.reefrun_write_log
+			add constraint reefrun_write_log_player_fkey
+			foreign key (player_id) references public.profiles (id) on delete cascade;
+	end if;
+end
+$write_log_fk$;
 
 alter table public.reefrun_write_log enable row level security;
 revoke all on table public.reefrun_write_log from public, anon, authenticated;
@@ -266,6 +285,12 @@ as $fn$
 declare
 	v_count integer := 0;
 begin
+	-- Held until the caller commits, so two requests for the same player and
+	-- action cannot both observe a count below the limit.
+	perform pg_catalog.pg_advisory_xact_lock(
+		pg_catalog.hashtext('reefrun-rate'),
+		pg_catalog.hashtext(p_player::text || ':' || coalesce(p_action, ''))
+	);
 	delete from public.reefrun_write_log
 	where player_id = p_player
 		and created_at < pg_catalog.now() - interval '2 days';
@@ -278,6 +303,12 @@ begin
 	if v_count >= p_limit then
 		return false;
 	end if;
+	-- Score and ghost requests reach this log before those functions create
+	-- a profile. This is the same minimal insert they use. An existing
+	-- profile, including its coins and referral fields, is left as it is.
+	insert into public.profiles (id, display_name)
+	values (p_player, 'YOU')
+	on conflict (id) do nothing;
 	insert into public.reefrun_write_log (player_id, action)
 	values (p_player, p_action);
 	return true;
@@ -1386,6 +1417,18 @@ create table if not exists public.account_deletion_receipts (
 
 alter table public.account_deletion_receipts enable row level security;
 revoke all on table public.account_deletion_receipts from public, anon, authenticated;
+
+-- Hosted Supabase already has service_role, and that role bypasses row level
+-- security. This migration does not create the role and does not change its
+-- attributes. A disposable database without the role skips the grant; the
+-- isolated test creates a stand-in before this file runs.
+do $receipt_grants$
+begin
+	if exists (select 1 from pg_roles where rolname = 'service_role') then
+		grant select, insert, update, delete on table public.account_deletion_receipts to service_role;
+	end if;
+end
+$receipt_grants$;
 
 -- ---------------------------------------------------------------------------
 -- daily_challenges writes. Authenticated select stays.

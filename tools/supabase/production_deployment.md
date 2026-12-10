@@ -57,7 +57,7 @@ Do not run `approve_layout_cutover.sql` in this step.
 
 Paste and run `production_release_postflight.sql`. It is read-only.
 
-The cutover row must say the date is not approved. `daily_challenges` must be select-only for `authenticated`. The ghost and receipt tables must exist. Do not run the commented storage aggregate unless you need a bucket count, and do not select owner ids.
+The cutover row must say the date is not approved. `daily_challenges` must be select-only for `authenticated`. The ghost and receipt tables must exist. The `receipt privileges` rows for `anon` and `authenticated` must all be false. The `service_role` row must all be true. That hosted result is the verification of the hosted role. A disposable PostgreSQL run that prints `role absent`, or that uses the local stand-in created by `isolated_baseline.sql`, is not this check. Do not run the commented storage aggregate unless you need a bucket count, and do not select owner ids.
 
 ## 5. Account deletion Edge Function — manual, after step 4, not against production accounts
 
@@ -83,21 +83,23 @@ In the dashboard, confirm the function's "Enforce JWT verification" control is o
 
 ### Temporary project for the GoTrue tests — manual
 
-These cases were not run against GoTrue from this checkout. Deno and a hosted GoTrue were not available here. Use a new project, not `colawgtkeudrkwffvzyn`.
+These cases were not run against GoTrue from this checkout. Deno and a hosted GoTrue were not available here. Use a new project, not `colawgtkeudrkwffvzyn`. A new project has Auth, `anon`, `authenticated`, `service_role`, and pgcrypto. It does not have ReefRun tables or functions. Do not restore the production dump into it, and do not import production users.
 
 1. Create a Supabase project in the dashboard. Copy its project ref. Do not reuse the production URL or keys.
-2. In that project's SQL editor, paste and run `production_release_migration.sql` only.
-3. Install the Supabase CLI, then `supabase login` and `supabase link --project-ref <the new ref>`.
-4. Deploy with `supabase functions deploy delete-account --project-ref <the new ref>`. Confirm JWT verification is off.
-5. In Authentication, create two disposable users, A and B. Do not import production users.
-6. Sign in as A and call `POST /functions/v1/delete-account` with `{"receipt_key":"<64 lowercase hex>"}` and A's access token. Expect `200`, `deleted: true`. A's profile and player-owned rows that reference `profiles` on delete cascade must be gone. A's auth user must be gone.
-7. Repeat the same receipt with the same token, or with an expired access token. Expect `200` and `already_deleted: true`. Drop the network after the first `200` and retry: the second response is still confirmation, and only then does the client wipe the local save.
-8. Call with an expired token and a receipt that was never stored. Expect `401` and `reason: receipt_absent`. The client stays unresolved. It does not wipe. A local reset happens only after the player chooses Reset device and confirms it, and that result must not be reported as a deleted server account.
-9. Send two concurrent requests for one new user and one new receipt. One deletion succeeds. The other is `200` already deleted, or `403` if it presents a different user's receipt. Neither response may delete a second account.
-10. Send a 63-character receipt and a non-hex receipt. Expect `400`. Send a well-formed receipt that was never issued to that user and belongs to the other user. Expect `403`.
-11. Sign in as B and present A's confirmed receipt. Expect `200` with no second deletion, or `403` if A's user id is still on the unconfirmed row. B's auth user must still exist.
-12. After A's deletion, a request that still carries A's access token must not insert a profile or a score. The stale-token trigger raises `account deleted`.
-13. On a device build pointed at this temporary project, confirm the local save is cleared only after the `200`. Then delete the temporary project in the dashboard.
+2. In that project's SQL editor, paste and run `temporary_project_baseline.sql` once. It creates empty tables and the functions the release preflight requires. It inserts no player rows. Do not run `isolated_baseline.sql` or `schema.sql` here. The first replaces `auth.uid()` and is only for the disposable local cluster. The second creates an old `ghost_runs` table that makes the release migration abort.
+3. In the same SQL editor, paste and run `production_release_migration.sql` once. Do not combine it with the older daily, mission, or leaderboard files.
+4. Paste and run `production_release_postflight.sql`. `layout_cutover_date` must be `not approved`. `anon` and `authenticated` receipt privileges must all be false. `service_role` receipt privileges must all be true. This is the hosted check. The local stand-in role is not a substitute for this result.
+5. Install the Supabase CLI, then `supabase login` and `supabase link --project-ref <the new ref>`.
+6. Deploy with `supabase functions deploy delete-account --project-ref <the new ref>`. Confirm JWT verification is off.
+7. In Authentication, create two disposable users, A and B. Do not import production users.
+8. Sign in as A and call `POST /functions/v1/delete-account` with `{"receipt_key":"<64 lowercase hex>"}` and A's access token. Expect `200`, `deleted: true`. A's profile and player-owned rows that reference `profiles` on delete cascade must be gone. A's auth user must be gone.
+9. Repeat the same receipt with the same token, or with an expired access token. Expect `200` and `already_deleted: true`. Drop the network after the first `200` and retry: the second response is still confirmation, and only then does the client wipe the local save.
+10. Call with an expired token and a receipt that was never stored. Expect `401` and `reason: receipt_absent`. The client stays unresolved. It does not wipe. A local reset happens only after the player chooses Reset device and confirms it, and that result must not be reported as a deleted server account.
+11. Send two concurrent requests for one new user and one new receipt. One deletion succeeds. The other is `200` already deleted, or `403` if it presents a different user's receipt. Neither response may delete a second account.
+12. Send a 63-character receipt and a non-hex receipt. Expect `400`. Send a well-formed receipt that was never issued to that user and belongs to the other user. Expect `403`.
+13. Sign in as B and present A's confirmed receipt. Expect `200` with no second deletion, or `403` if A's user id is still on the unconfirmed row. B's auth user must still exist.
+14. After A's deletion, a request that still carries A's access token must not insert a profile or a score. The stale-token trigger raises `account deleted`.
+15. On a device build pointed at this temporary project, confirm the local save is cleared only after the `200`. Then delete the temporary project in the dashboard.
 
 ## 6. Diagnostic TestFlight build — manual, do not upload yet
 
