@@ -1,6 +1,23 @@
 # ReefRun production deployment
 
-Use the steps in this order. Nothing in this file has been applied to the live project `colawgtkeudrkwffvzyn`. Do not approve the layout cutover, deploy the Edge Function to that project, upload TestFlight, or submit to Apple while following this as a checklist for later.
+The release migration is already applied on the live project `colawgtkeudrkwffvzyn`. Do not run it again. Layout 5 cutover is still not approved. Do not run `approve_layout_cutover.sql`, change AdMob configuration, upload a TestFlight build, or recreate the temporary project.
+
+## Recorded production status
+
+Recorded 12 December 2026. The database steps were completed by hand on the live project. The public pages were fetched and returned the published ReefRun policy and support text.
+
+- Production database migration completed on PostgreSQL 17.11.
+- Production preflight passed 12/12. Production postflight matched the expected rows. Layout 5 cutover remains not approved. The write-log foreign key uses `ON DELETE CASCADE`. Anonymous and authenticated receipt privileges are false. Service-role receipt privileges are true.
+- All 15 planned hosted account deletion checks completed on temporary project `vrdljyrmqkeyyqnjzoco`. That temporary project was then deleted.
+- The production `delete-account` Edge Function was deployed to `colawgtkeudrkwffvzyn`. `verify_jwt` stays false for that function only. Do not call it to delete a real player account.
+- Privacy Policy is published at https://lunarent.gg/privacy.
+- Support is published at https://lunarent.gg/support.
+- Official contact email: lunarentertainment@lunarent.gg.
+- ReefRun is intended for a general audience and is not specifically directed toward children under 13.
+
+The sections below are the procedure that was followed. They are not a second deployment.
+
+Use the steps in this order only when reading how the completed deployment was done.
 
 The complete migration is `production_release_migration.sql`. Paste that file alone. Do not combine it with `eastern_daily_reset.sql`, `daily_three_attempts.sql`, `daily_missions.sql`, `leaderboard_split.sql`, or `release_migration_draft.sql`.
 
@@ -59,11 +76,13 @@ Paste and run `production_release_postflight.sql`. It is read-only.
 
 The cutover row must say the date is not approved. `daily_challenges` must be select-only for `authenticated`. The ghost and receipt tables must exist. The `receipt privileges` rows for `anon` and `authenticated` must all be false. The `service_role` row must all be true. That hosted result is the verification of the hosted role. A disposable PostgreSQL run that prints `role absent`, or that uses the local stand-in created by `isolated_baseline.sql`, is not this check. Do not run the commented storage aggregate unless you need a bucket count, and do not select owner ids.
 
-## 5. Account deletion Edge Function — manual, after step 4, not against production accounts
+## 5. Account deletion Edge Function — deployed
+
+The production function is already deployed. Do not deploy it again from this checklist.
 
 `supabase/config.toml` sets `verify_jwt = false` for `delete-account` only. Leave it false. GoTrue `auth.getUser` is the cryptographic check. The gateway JWT check would reject an expired token and block receipt recovery. The service role key stays in the function environment. The game never receives it. A user id in the body is ignored.
 
-Deploy only after the migration has committed:
+The deploy command that was used:
 
 ```text
 supabase functions deploy delete-account --project-ref colawgtkeudrkwffvzyn
@@ -81,9 +100,9 @@ In the dashboard, confirm the function's "Enforce JWT verification" control is o
 - A confirmed hash does not delete a different signed-in account.
 - `401` with `receipt_absent` does not clear the local save, at any age. The account sheet says the deletion was not confirmed and the account may still exist. The player can try the server again, or choose Reset device and then confirm Reset now. That device reset clears only the local save. Its notice says the server did not confirm deletion. It is not the confirmed-deletion notice.
 
-### Temporary project for the GoTrue tests — manual
+### Temporary project for the GoTrue tests — completed
 
-These cases were not run against GoTrue from this checkout. Deno and a hosted GoTrue were not available here. Use a new project, not `colawgtkeudrkwffvzyn`. A new project has Auth, `anon`, `authenticated`, `service_role`, and pgcrypto. It does not have ReefRun tables or functions. Do not restore the production dump into it, and do not import production users.
+All 15 planned hosted checks passed on temporary project `vrdljyrmqkeyyqnjzoco`. That project was deleted. Do not recreate it, and do not point these steps at `colawgtkeudrkwffvzyn`. The procedure below is the record of what was run. A new project has Auth, `anon`, `authenticated`, `service_role`, and pgcrypto. It does not have ReefRun tables or functions. Do not restore the production dump into it, and do not import production users.
 
 1. Create a Supabase project in the dashboard. Copy its project ref. Do not reuse the production URL or keys.
 2. In that project's SQL editor, paste and run `temporary_project_baseline.sql` once. It creates empty tables and the functions the release preflight requires. It inserts no player rows. Do not run `isolated_baseline.sql` or `schema.sql` here. The first replaces `auth.uid()` and is only for the disposable local cluster. The second creates an old `ghost_runs` table that makes the release migration abort.

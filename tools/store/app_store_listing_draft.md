@@ -1,6 +1,6 @@
 # ReefRun App Store listing draft
 
-Do not paste this into App Store Connect until the privacy URL, support URL, copyright line, and audience choice are filled in. The text below uses features that are in the game. It does not claim real-time multiplayer, chat, or a live account-deletion service. The server delete function is written and not deployed.
+The privacy URL, support URL, contact email, and audience are recorded below. The copyright line is still blank. Do not paste this into App Store Connect until that line is filled in. The text below uses features that are in the game. It does not claim real-time multiplayer or chat. The production delete-account function is deployed. Layout 5 cutover is not approved.
 
 ## Name
 
@@ -50,7 +50,7 @@ ReefRun creates an anonymous account when online features are used. There is no 
 
 Rewarded ads are optional. They are not required to play, to finish a run, or to keep coins already earned. The production iOS ad units are the AdMob units in the shipping configuration. A diagnostic build, if you install one, uses Google's test rewarded units. Do not expect a production ad fill on a diagnostic build.
 
-The home screen has an Account control. Privacy Policy and Support stay hidden until their public https addresses are set. The server function that deletes the account is not deployed. Do not tell review that in-app deletion is live until that function is deployed in the build you submit. Until then, account deletion is a support request, and that is not sufficient for Guideline 5.1.1(v) on a general app.
+The home screen has an Account control. Privacy Policy opens https://lunarent.gg/privacy and Support opens https://lunarent.gg/support. Both rows use the system browser through `OS.shell_open` on iOS, Android, and web. The production delete-account function is deployed. In-app deletion is the account-deletion path for review. The support email is lunarentertainment@lunarent.gg and is not the only deletion path.
 
 The game is portrait. It currently targets iPhone and iPad. Safe areas come from the system display insets.
 
@@ -73,7 +73,7 @@ Capture these screens, in this order:
 3. A Deep Dive, showing the five lanes.
 4. The fish and hat choice, with a cosmetic the player owns.
 5. A leaderboard for the current day, with display names and scores.
-6. The home screen, including Account. Leave Privacy and Support out of the shot until their URLs exist.
+6. The home screen, including Account, then the Account sheet with Privacy Policy and Support visible.
 
 Check that the notch and the home indicator do not cover the score, the pause control, or the Account control.
 
@@ -106,7 +106,7 @@ The rewarded request asks for a non-personalized ad. Do not answer that the app 
 
 Not collected by the current project: name in the legal sense, email, phone, location, contacts, photos, audio, payment information, health, or browsing history. The display name is gameplay content the player types, not a legal name. The game does not sell data. Confirm that sentence yourself before you submit it.
 
-Privacy Policy URL: [YOU SUPPLY THE PUBLIC HTTPS URL]. The in-app Privacy Policy row stays hidden until that same URL is set in `scripts/public_links.gd`.
+Privacy Policy URL: https://lunarent.gg/privacy. Support URL: https://lunarent.gg/support. Both are set in `scripts/public_links.gd` and shown on the Account sheet.
 
 ## Age rating questionnaire
 
@@ -115,7 +115,7 @@ Do not invent a rating. Answer from the features below and the audience you choo
 - No realistic violence, no sexual content, no gambling, no unrestricted web view, and no chat.
 - Display names are typed by players and shown on leaderboards. The game stores a short name and draws it with the sprite font. There is no profanity filter, no block control, and no report control. Answer the user-generated-content questions to match that.
 - Rewarded ads are optional and are served by Google. Answer the advertising questions to match the live AdMob configuration, including whether an IDFA message is published.
-- The app does not ask for a birth date. `tag_for_under_age_of_consent` is false. If you decide the app is directed at children, the advertising setup and this questionnaire both have to change before release. This draft does not make that choice.
+- The app does not ask for a birth date. `tag_for_under_age_of_consent` is false. ReefRun is intended for a general audience and is not specifically directed toward children under 13. AdMob configuration was not changed for that statement.
 
 ## iPad
 

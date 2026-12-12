@@ -27,9 +27,9 @@ func _run() -> void:
 	failed = _check("unresolved_blocks_signup", AccountDeletion.blocks_new_account(AccountDeletion.PHASE_AMBIGUOUS, false)) or failed
 	failed = _check("idle_allows_signup", not AccountDeletion.blocks_new_account(AccountDeletion.PHASE_NONE, false)) or failed
 	failed = _check("notice_holds_signup", AccountDeletion.blocks_new_account(AccountDeletion.PHASE_NONE, true)) or failed
-	failed = _check("empty_privacy_stays_closed", PublicLinks.privacy_url() == "" and PublicLinks.support_url() == "") or failed
+	failed = _check("published_privacy_and_support", PublicLinks.privacy_url() == "https://lunarent.gg/privacy" and PublicLinks.support_url() == "https://lunarent.gg/support") or failed
 	failed = _check("placeholder_is_not_opened", PublicLinks.openable_https("http://example.com") == "" and PublicLinks.openable_https("https://") == "") or failed
-	failed = _check("production_links_are_not_ready", not PublicLinks.production_links_ready()) or failed
+	failed = _check("production_links_are_ready", PublicLinks.production_links_ready()) or failed
 	var receipt := "ab".repeat(32)
 	var first: Dictionary = AccountDeletion.server_plan("valid", "user-a", receipt, "", false)
 	var crossed: Dictionary = AccountDeletion.server_plan("valid", "user-b", receipt, "user-a", false)
@@ -62,6 +62,7 @@ func _run() -> void:
 	failed = _check("confirmed_receipts_age_out_without_a_thirty_day_delete", function_src.find("30 * 24") < 0 and function_src.find("180 * 24 * 60 * 60") >= 0 and function_src.find("user_id: null") >= 0) or failed
 	failed = _check("missing_receipt_does_not_wipe", backend_src.find("lapsed_receipt_releases_device") < 0 and backend_src.find("receipt_absent") < 0) or failed
 	failed = _check("sheet_explains_unconfirmed_deletion", sheet_src.find("may still exist") >= 0 and sheet_src.find("reset_device_without_server_confirmation") >= 0) or failed
+	failed = _check("sheet_opens_published_pages", sheet_src.find("PRIVACY POLICY") >= 0 and sheet_src.find("SUPPORT") >= 0 and sheet_src.find("OS.shell_open") >= 0 and sheet_src.find("privacy_url()") >= 0 and sheet_src.find("support_url()") >= 0) or failed
 	var session := root.get_node("GameSession")
 	session.player_id = "11111111-1111-1111-1111-111111111111"
 	session.coins = 40

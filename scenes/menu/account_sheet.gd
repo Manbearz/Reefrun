@@ -114,7 +114,7 @@ func _refresh() -> void:
 	_body.configure("Delete this account? Scores, the name, ghosts, missions, coins, and cosmetics on this device are erased. This cannot be undone.", 18, Vector2(436, 280))
 	_confirm.visible = GameSession.has_established_supabase_id()
 	if not _confirm.visible:
-		_body.configure("This device has no online account to delete. Privacy and support open here when their pages are published.", 18, Vector2(436, 280))
+		_body.configure("This device has no online account to delete. Privacy Policy and Support are below.", 18, Vector2(436, 280))
 	_cancel.get_child(0).configure("CANCEL", 16, Vector2(150, 28))
 
 

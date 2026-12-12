@@ -1,6 +1,6 @@
 # ReefRun Support
 
-Draft for the Lunar Entertainment Wix site. Do not publish until the bracketed items are filled in.
+The published support page is https://lunarent.gg/support. Contact: lunarentertainment@lunarent.gg. It links to https://lunarent.gg/privacy. The production delete-account function is deployed, and the page tells players to use the in-game account deletion control. This file is the earlier draft. Do not replace the published page with it.
 
 ## Play
 

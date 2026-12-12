@@ -1,11 +1,11 @@
 class_name PublicLinks
 extends RefCounted
 
-# The site is https://lunarent.gg. These pages are not published yet:
-# https://lunarent.gg/privacy and https://lunarent.gg/support both return 404.
-# Leave the constants empty until those pages exist. An empty value stays hidden.
-const PRIVACY_POLICY_URL := ""
-const SUPPORT_URL := ""
+# Published pages. The Account sheet shows a row only when the value is a
+# real https address, and it opens that address with OS.shell_open on iOS,
+# Android, and web.
+const PRIVACY_POLICY_URL := "https://lunarent.gg/privacy"
+const SUPPORT_URL := "https://lunarent.gg/support"
 
 
 static func openable_https(raw: String) -> String:

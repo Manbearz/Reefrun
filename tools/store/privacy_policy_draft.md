@@ -1,6 +1,6 @@
 # ReefRun Privacy Policy
 
-Draft for Lunar Entertainment. Do not publish until the bracketed items are filled in and the "not yet in the app" sections match the build you submit.
+The published policy is https://lunarent.gg/privacy. Effective date on that page: 10 December 2026. Contact: lunarentertainment@lunarent.gg. ReefRun is intended for a general audience and is not specifically directed toward children under 13. The production delete-account function is deployed. This file is the earlier draft. Do not replace the published page with it.
 
 Last updated: [YOU SUPPLY THE PUBLICATION DATE]
 

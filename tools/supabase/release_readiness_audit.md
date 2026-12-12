@@ -2,6 +2,8 @@
 
 Date: 2026-12-08. Read-only. No migration was applied, no production database was contacted, and nothing was uploaded or submitted.
 
+This file is the 8 December audit. It is not the current production record. The applied migration, the deployed delete-account function, and the published privacy and support pages are recorded in `production_deployment.md`.
+
 The copy-paste SQL is `tools/supabase/live_schema_diagnostic.sql`. It is not embedded here.
 
 Checked-in SQL is the source of the findings below. Several historical files redefine the same functions. The latest file is not proof of what production is running. Items marked "live check" stay open until that script is run in the Supabase SQL Editor.

@@ -7,7 +7,7 @@ import sys
 
 
 def constant(text: str, name: str) -> str:
-    match = re.search(rf'(?m)^{name}\s*:=\s*"([^"]*)"', text)
+    match = re.search(rf'(?m)^const\s+{name}\s*:=\s*"([^"]*)"', text)
     return match.group(1).strip() if match else ""
 
 
