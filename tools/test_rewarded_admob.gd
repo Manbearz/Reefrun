@@ -502,6 +502,21 @@ func _exercise_reward_lifecycle(mobile, rewards: Array, fails: Array) -> void:
 	mobile._cancel_rewarded_retry()
 
 
+func _privacy_choices_are_labeled() -> bool:
+	var menu := FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
+	var game := FileAccess.get_file_as_string("res://scenes/game/game.gd")
+	var panel := FileAccess.get_file_as_string("res://scenes/menu/consent_debug_panel.gd")
+	return (
+		menu.contains("PRIVACY CHOICES")
+		and game.contains("PRIVACY CHOICES")
+		and not menu.contains("AD PRIVACY")
+		and not game.contains("AD PRIVACY")
+		and menu.contains('monetization_mode() == "diagnostic"')
+		and panel.contains("queue_free")
+		and panel.contains("GEO_REGULATED_US_STATE")
+	)
+
+
 func _sdk_error(code: int, domain: String, message: String) -> AdError:
 	return AdError.new(code, domain, message, null)
 
@@ -563,7 +578,15 @@ func _test_platforms() -> void:
 	_check("editor_mock_allowed", AdCfg.use_mock_provider())
 	var mobile_source := FileAccess.get_file_as_string("res://scripts/ads/mobile_rewarded_ads.gd")
 	_check("consent_missing_plugin_blocks", mobile_source.contains("consent plugin is missing. Ads will not be requested."))
-	_check("privacy_options_api", mobile_source.contains("func show_privacy_options") and mobile_source.contains("PrivacyOptionsRequirementStatus.REQUIRED"))
+	_check("privacy_options_api", mobile_source.contains("func show_privacy_options") and mobile_source.contains("PrivacyOptionsRequirementStatus.REQUIRED") and mobile_source.contains("dropped preloaded rewarded ad") and _privacy_choices_are_labeled())
+	var DebugScript := preload("res://scripts/ads/consent_debug.gd")
+	var forced: ConsentDebugSettings = DebugScript.settings("diagnostic", DebugScript.GEO_REGULATED_US_STATE, "hashed-device")
+	_check("diagnostic_can_force_us_state", forced != null and int(forced.debug_geography) == DebugScript.GEO_REGULATED_US_STATE and forced.test_device_hashed_ids.size() == 1 and str(forced.test_device_hashed_ids[0]) == "hashed-device")
+	_check("production_does_not_force_consent_geography", DebugScript.settings("production", DebugScript.GEO_EEA, "hashed-device") == null and DebugScript.settings("test", DebugScript.GEO_EEA, "hashed-device") == null and DebugScript.settings("diagnostic", DebugScript.GEO_DISABLED, "") == null)
+	_check("privacy_choice_drops_only_a_preloaded_ad", MobileScript.drop_preloaded_ad(false) and not MobileScript.drop_preloaded_ad(true))
+	var probe := MobileScript.new()
+	_check("packed_mode_refuses_diagnostic_consent", not probe.configure_diagnostic_consent(DebugScript.GEO_EEA, "hashed-device"))
+	probe.free()
 	_test_att_policy(mobile_source)
 	_warn("iOS and Android use one GDScript provider. The native PoingGodotAdMob singletons are not in this Windows run, so load, show, consent forms, and real callbacks were not executed. No ad request was made. The packed iOS mode selects the production iOS rewarded unit. Google's iOS test unit is still the test-mode unit. The packed Android mode stays on Google's test unit.")
 	_warn("Headless mode cannot confirm the offer artwork's spacing. The Yes and No hotspots, the failure note, and the post-run buttons were exercised. A phone screenshot is still needed for alignment.")
@@ -673,7 +696,7 @@ func _test_att_policy(mobile_source: String) -> void:
 	var load_fn := mobile_source.substr(mobile_source.find("func _load_rewarded"), 2200)
 	var watch_fn := game_source.substr(game_source.find("func _watch_coin_ad"), 900)
 	_check("request_cancels_pending_retry", load_fn.find("_cancel_rewarded_retry()") != -1 and load_fn.find("_cancel_rewarded_retry()") < load_fn.find("_loader.load("))
-	_check("rewarded_request_asks_for_non_personalized", load_fn.find("_rewarded_request()") != -1 and mobile_source.find("request.extras = {\"npa\": \"1\"}") != -1 and mobile_source.find("privacy/tracking_enabled=false") == -1)
+	_check("rewarded_request_asks_for_non_personalized", load_fn.find("_rewarded_request()") != -1 and mobile_source.find("request.extras = {\"npa\": npa_extra(_platform_name())}") != -1 and Mobile.npa_extra("android") == 1 and str(Mobile.npa_extra("ios")) == "1" and mobile_source.find("gad_rdp") == -1 and mobile_source.find("privacy/tracking_enabled=false") == -1)
 	var nudge := Mobile.new()
 	nudge._runtime_platform = "ios"
 	nudge._ads_request_allowed = true

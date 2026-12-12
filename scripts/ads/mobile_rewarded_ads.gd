@@ -6,6 +6,7 @@ signal availability_changed
 
 const AdCfg := preload("res://scripts/ads/ad_config.gd")
 const TrackingPolicy := preload("res://scripts/ads/att_authorization.gd")
+const ConsentDebugScript := preload("res://scripts/ads/consent_debug.gd")
 
 var _ad: RewardedAd
 var _loader: RewardedAdLoader
@@ -34,6 +35,8 @@ var _block_reason := ""
 var _consent_busy := false
 var _consent_resolved := false
 var _ump_form_presented := false
+var _debug_geography := 0
+var _debug_device_id := ""
 var _tracking_status := TrackingPolicy.Status.UNAVAILABLE
 var _offer_phase := ""
 var _presented_ad: RewardedAd
@@ -88,6 +91,34 @@ func show_privacy_options() -> void:
 	if not _privacy_options_required or not Engine.has_singleton("PoingGodotAdMobConsentInformation"):
 		return
 	UserMessagingPlatform.show_privacy_options_form(_on_privacy_options_dismissed)
+
+
+static func npa_extra(platform: String) -> Variant:
+	# Android GMA Next-Gen 1.4.0 stores this with Bundle.putInt and the official
+	# request sample uses the integer 1. iOS GADExtras.additionalParameters uses
+	# the string "1". A string on Android is not the integer the SDK reads.
+	if platform == "android":
+		return 1
+	return "1"
+
+
+static func drop_preloaded_ad(showing: bool) -> bool:
+	return not showing
+
+
+func configure_diagnostic_consent(geography: int, device_id: String) -> bool:
+	if not ConsentDebugScript.enabled(AdCfg.monetization_mode()):
+		return false
+	_debug_geography = geography
+	_debug_device_id = device_id.strip_edges()
+	_ump_form_presented = false
+	_consent_busy = false
+	if Engine.has_singleton("PoingGodotAdMobConsentInformation"):
+		UserMessagingPlatform.consent_information.reset()
+	_log("diagnostic consent geography=%s" % ConsentDebugScript.geography_name(geography))
+	_drop_preloaded_rewarded("diagnostic_consent")
+	_request_consent()
+	return true
 
 
 func show_session(session_id: int) -> void:
@@ -342,6 +373,9 @@ func _request_consent() -> void:
 	_log("requesting consent info")
 	var request := ConsentRequestParameters.new()
 	request.tag_for_under_age_of_consent = false
+	var debug_settings: ConsentDebugSettings = ConsentDebugScript.settings(AdCfg.monetization_mode(), _debug_geography, _debug_device_id)
+	if debug_settings != null:
+		request.consent_debug_settings = debug_settings
 	UserMessagingPlatform.consent_information.update(request, _on_consent_success, _on_consent_failure)
 
 
@@ -414,7 +448,21 @@ func _on_consent_form_dismissed(error: FormError) -> void:
 func _on_privacy_options_dismissed(error: FormError) -> void:
 	if error != null:
 		_log("privacy options dismissed with error: %s" % error.message)
+	# The preloaded request was built with the previous consent and GPP values.
+	# Drop it unless it is already on screen, then request again if UMP allows.
+	_drop_preloaded_rewarded("privacy_options")
 	_apply_consent_gate()
+
+
+func _drop_preloaded_rewarded(reason: String) -> void:
+	if not drop_preloaded_ad(_showing):
+		_log("kept the rewarded ad already on screen. reason=%s" % reason)
+		return
+	_load_generation += 1
+	_loading = false
+	_cancel_rewarded_retry()
+	_release_ad()
+	_log("dropped preloaded rewarded ad. reason=%s" % reason)
 
 
 func _consent_allows_request() -> bool:
@@ -646,11 +694,13 @@ func _load_rewarded() -> void:
 func _rewarded_request() -> AdRequest:
 	var request := AdRequest.new()
 	# Poing forwards this dictionary to Google. On iOS that is GADExtras
-	# additional parameters. On Android it is the AdRequest extras bundle.
-	# npa=1 asks for a non-personalized ad. Google still uses a mobile ad
-	# identifier for frequency capping and aggregated reporting, so the
-	# privacy manifest stays a tracking declaration.
-	request.extras = {"npa": "1"}
+	# additional parameters. On Android Next-Gen it is setGoogleExtrasBundle.
+	# npa asks for a non-personalized ad. It is not restricted data processing.
+	# UMP writes the US GPP string, and the Mobile Ads SDK reads that itself.
+	# Do not also write a restricted-data-processing flag. Google can still use an advertising identifier
+	# for frequency capping and aggregated reporting when tracking is allowed,
+	# so the privacy manifest stays a tracking declaration.
+	request.extras = {"npa": npa_extra(_platform_name())}
 	return request
 
 

@@ -506,7 +506,7 @@ func _build_home(card_size: Vector2) -> void:
 	)
 	var privacy_label := SpriteTextScript.new()
 	privacy_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	privacy_label.configure("AD PRIVACY", 16, Vector2(240, 28), HORIZONTAL_ALIGNMENT_CENTER)
+	privacy_label.configure("PRIVACY CHOICES", 16, Vector2(240, 28), HORIZONTAL_ALIGNMENT_CENTER)
 	_privacy_button.add_child(privacy_label)
 	_home.add_child(_privacy_button)
 	_account_button = Button.new()
@@ -522,6 +522,8 @@ func _build_home(card_size: Vector2) -> void:
 	_home.add_child(_account_button)
 	_account_sheet = preload("res://scenes/menu/account_sheet.gd").new()
 	add_child(_account_sheet)
+	if AdConfig.monetization_mode() == "diagnostic":
+		add_child(preload("res://scenes/menu/consent_debug_panel.gd").new())
 
 
 func _build_scores() -> void:

@@ -122,6 +122,12 @@ func show_privacy_options() -> void:
 		_provider.show_privacy_options()
 
 
+func configure_diagnostic_consent(geography: int, device_id: String) -> bool:
+	if _provider != null and _provider.has_method("configure_diagnostic_consent"):
+		return bool(_provider.configure_diagnostic_consent(geography, device_id))
+	return false
+
+
 func begin_show_session() -> int:
 	if _provider == null:
 		return 0

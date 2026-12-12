@@ -2916,7 +2916,7 @@ func _make_privacy_button() -> Button:
 	)
 	var label := SpriteTextScript.new()
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	label.configure("AD PRIVACY", 16, Vector2(240, 28), HORIZONTAL_ALIGNMENT_CENTER)
+	label.configure("PRIVACY CHOICES", 16, Vector2(240, 28), HORIZONTAL_ALIGNMENT_CENTER)
 	button.add_child(label)
 	return button
 

@@ -22,4 +22,6 @@
 
 class_name DebugGeography
 
-enum Values { DISABLED, EEA, NOT_EEA }
+# Ordinals match UMP SDK 3.1.0. The native plugin forwards this integer to
+# setDebugGeography / setGeography and does not remap it.
+enum Values { DISABLED, EEA, NOT_EEA, REGULATED_US_STATE, OTHER }
