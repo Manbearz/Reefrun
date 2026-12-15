@@ -10,6 +10,9 @@ const ReferralRulesScript := preload("res://scripts/share/referral_rules.gd")
 const StoreLinksScript := preload("res://scripts/share/store_links.gd")
 const MissionOverlayScript := preload("res://scripts/daily_missions_overlay.gd")
 const ButtonFeedbackScript := preload("res://scripts/button_feedback.gd")
+const PhysicsStepBudgetScript := preload("res://scripts/physics_step_budget.gd")
+const SwimProbeScript := preload("res://scripts/swim_speed_probe.gd")
+const SwimLogScript := preload("res://scripts/swim_speed_log.gd")
 
 const SHARE_CARD_CROP_H := 798
 const SHARE_PLACE_RECT := Rect2(700, 398, 300, 100)
@@ -81,7 +84,9 @@ var _app_inactive := false
 var _suppress_flap_frames := 0
 var _drop_resume_backlog := false
 var _restore_step_cap := false
+var _step_hold := 0
 var _physics_step_cap := 8
+var _swim_probe = null
 var _death_textures_warm := false
 var _harpoons: Array = []
 var _pipes_until_harpoon := RR.HARPOON_EVERY
@@ -232,7 +237,12 @@ func _ready() -> void:
 		return
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_ON
-	_physics_step_cap = maxi(Engine.max_physics_steps_per_frame, 1)
+	# A background or rewarded ad can leave catch-up at one step. Adopting that
+	# value makes every later heavy frame run the reef slightly slow, because
+	# the sim can no longer catch the wall clock. The floor stays at 8.
+	_adopt_step_budget()
+	if SwimProbeScript.wanted():
+		_swim_probe = SwimProbeScript.new()
 	if GameSession.has_method("set_swim_save_hold"):
 		GameSession.set_swim_save_hold(true)
 	# The loading screen already built these. A direct launch finishes the
@@ -484,8 +494,7 @@ func _on_app_inactive() -> void:
 	# The resume tap is for the pause button, not another flap.
 	_suppress_flap_frames = 3
 	_drop_resume_backlog = true
-	_physics_step_cap = maxi(_physics_step_cap, 1)
-	Engine.max_physics_steps_per_frame = 1
+	_arm_step_hold()
 	var sfx := get_node_or_null("/root/Sfx")
 	if sfx and sfx.has_method("set_suspended") and not _reward_showing():
 		sfx.set_suspended(true)
@@ -507,6 +516,84 @@ func _on_app_active() -> void:
 	var sfx := get_node_or_null("/root/Sfx")
 	if sfx and sfx.has_method("set_suspended"):
 		sfx.set_suspended(false)
+	# The frame that absorbed the background still has to run at one step.
+	# Raising the cap before that physics frame replays up to eight ticks.
+	_arm_step_hold()
+
+
+func _adopt_step_budget() -> void:
+	_physics_step_cap = PhysicsStepBudgetScript.adopt(Engine.max_physics_steps_per_frame)
+	Engine.max_physics_steps_per_frame = _physics_step_cap
+	_step_hold = 0
+	_restore_step_cap = false
+
+
+func _arm_step_hold() -> void:
+	Engine.max_physics_steps_per_frame = 1
+	_step_hold = 1
+	_restore_step_cap = false
+
+
+func _note_step_hold_frame() -> void:
+	if _app_inactive or paused or _reward_showing():
+		_arm_step_hold()
+		return
+	if _step_hold > 0:
+		_step_hold -= 1
+		_restore_step_cap = _step_hold == 0
+
+
+func _service_step_budget() -> void:
+	if _app_inactive or paused or _reward_showing() or _step_hold > 0:
+		Engine.max_physics_steps_per_frame = 1
+		if _step_hold < 1:
+			_step_hold = 1
+		_restore_step_cap = false
+		return
+	if Engine.max_physics_steps_per_frame < _physics_step_cap:
+		if _restore_step_cap:
+			_restore_step_cap = false
+			Engine.max_physics_steps_per_frame = _physics_step_cap
+		else:
+			_arm_step_hold()
+		return
+	_restore_step_cap = false
+
+
+func _note_swim_frame(delta: float) -> void:
+	if _swim_probe == null or not _swim_probe.is_open():
+		return
+	var fraction := 0.0
+	if is_inside_tree():
+		fraction = Engine.get_physics_interpolation_fraction()
+	_swim_probe.note_frame(delta, fraction, Performance.get_monitor(Performance.TIME_PROCESS))
+	if finished:
+		_swim_probe.close_if_open("ended")
+
+
+func _note_swim_probe(delta: float, scrolled: bool) -> void:
+	if _swim_probe == null or not _swim_probe.is_open() or not scrolled:
+		return
+	var fish_speed := 0.0
+	if player:
+		fish_speed = player.velocity.length()
+	_swim_probe.note_tick(
+		delta,
+		_scroll_step,
+		fish_speed,
+		Engine.time_scale,
+		Engine.max_physics_steps_per_frame,
+		Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)
+	)
+
+
+func _note_swim_window(prev: int) -> void:
+	if _swim_probe == null:
+		return
+	if prev == GameplayEvents.State.HARPOON_CLEANUP:
+		_swim_probe.begin("after_harpoon")
+	elif prev == GameplayEvents.State.RESUME_SWIMMING:
+		_swim_probe.begin("after_dive")
 
 
 func _input(event: InputEvent) -> void:
@@ -581,6 +668,11 @@ func _play_press(pos: Vector2, from_touch: bool) -> void:
 
 
 func _button_node_at(pos: Vector2) -> BaseButton:
+	var speed_log := get_node_or_null("SwimSpeedLog")
+	if speed_log:
+		var log_btn := _find_button_at(speed_log, pos)
+		if log_btn:
+			return log_btn
 	if _mission_layer and is_instance_valid(_mission_layer) and _mission_layer.visible:
 		var mission_btn := _find_button_at(_mission_layer, pos)
 		if mission_btn:
@@ -611,6 +703,10 @@ func _find_button_at(node: Node, pos: Vector2) -> BaseButton:
 
 
 func _press_button_at(pos: Vector2) -> void:
+	var speed_log := get_node_or_null("SwimSpeedLog")
+	if speed_log:
+		_press_button_in(speed_log, pos)
+		return
 	if _mission_layer and is_instance_valid(_mission_layer) and _mission_layer.visible:
 		if _press_button_in(_mission_layer, pos):
 			return
@@ -718,6 +814,8 @@ func _begin_run() -> void:
 	var sfx := get_node_or_null("/root/Sfx")
 	if sfx:
 		sfx.prewarm()
+	if _swim_probe != null:
+		_swim_probe.begin("baseline")
 
 
 func _begin_lobby() -> void:
@@ -890,6 +988,7 @@ func _tick_countdown(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	_note_step_hold_frame()
 	if RewardedAds.is_show_active():
 		return
 	if paused:
@@ -937,6 +1036,7 @@ func _physics_process(delta: float) -> void:
 		if not diving:
 			_guide_ghosts()
 			_collect_coins()
+			_note_swim_probe(delta, scrolled)
 			if _scoring_open():
 				_score_pipes()
 		_sample_perf()
@@ -1006,9 +1106,8 @@ func _process(delta: float) -> void:
 		_ground_scroll += RR.PIPE_SPEED * delta
 	if _suppress_flap_frames > 0:
 		_suppress_flap_frames -= 1
-	if _restore_step_cap:
-		_restore_step_cap = false
-		Engine.max_physics_steps_per_frame = _physics_step_cap
+	_service_step_budget()
+	_note_swim_frame(delta)
 	if started and not finished and not paused and not dive_hold and _harpoon_beat == 2:
 		for spear in _harpoons:
 			spear.tick_warn(delta)
@@ -1163,6 +1262,8 @@ func _score_pipes() -> void:
 				Sfx.play("checkpoint", -10.0)
 				if _events_on():
 					_events.note_pipes_passed(score)
+				if _swim_probe != null:
+					_swim_probe.note_pipe()
 
 
 func _alive_count() -> int:
@@ -2203,6 +2304,31 @@ func _show_over(rank: int, remaining: int) -> void:
 		_wipe_share.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		_wipe_share.pressed.connect(_open_share_overlay)
 		overlay.add_child(_wipe_share)
+	_add_speed_log_button(overlay)
+
+
+func _add_speed_log_button(host: Node) -> void:
+	if host == null or _swim_probe == null or host.get_node_or_null("SpeedLogButton") != null:
+		return
+	var button := Button.new()
+	button.name = "SpeedLogButton"
+	button.text = "Speed log"
+	button.focus_mode = Control.FOCUS_NONE
+	button.pressed.connect(func() -> void: SwimLogScript.present(self))
+	host.add_child(button)
+	_place_speed_log_button(host)
+
+
+func _place_speed_log_button(host: Node) -> void:
+	if host == null:
+		return
+	var button := host.get_node_or_null("SpeedLogButton") as Control
+	if button == null:
+		return
+	var screen := RR.screen_size()
+	var insets := RR.display_insets(screen)
+	button.position = Vector2(screen.x - insets.z - 156.0, insets.y + 8.0)
+	button.size = Vector2(144.0, 36.0)
 
 
 func _over_digits(card_pos: Vector2, card_scale: float, src: Rect2, parts: Array, mark := "") -> Control:
@@ -2823,10 +2949,9 @@ func _set_paused(value: bool) -> void:
 	if value:
 		if GameSession.has_method("flush_pending_save"):
 			GameSession.flush_pending_save()
-	elif _drop_resume_backlog:
-		Engine.max_physics_steps_per_frame = 1
-		_restore_step_cap = true
+	elif _drop_resume_backlog or Engine.max_physics_steps_per_frame < _physics_step_cap:
 		_drop_resume_backlog = false
+		_arm_step_hold()
 	if value and started and _mission_allowed():
 		_set_mission_presentation("board")
 	elif not value and started and _mission_allowed():
@@ -2868,6 +2993,7 @@ func _build_pause() -> void:
 	if ads and ads.has_signal("privacy_options_changed") and not ads.privacy_options_changed.is_connected(_sync_privacy_button):
 		ads.privacy_options_changed.connect(_sync_privacy_button)
 	_sync_privacy_button()
+	_add_speed_log_button(pause_layer)
 
 
 func _layout_pause_controls(board_open: bool) -> void:
@@ -2881,6 +3007,7 @@ func _layout_pause_controls(board_open: bool) -> void:
 	if _pause_title:
 		_pause_title.visible = not board_open
 		_pause_title.position = Vector2(0, screen.y * 0.30)
+	_place_speed_log_button(pause_layer)
 	if not board_open:
 		_pause_resume.position = Vector2(screen.x * 0.5 - 33, RR.VIEW_H * 0.42)
 		_pause_leave.position = Vector2(screen.x * 0.5 - 24, RR.VIEW_H * 0.56)
@@ -3469,10 +3596,13 @@ func _sync_events() -> void:
 	elif now == GameplayEvents.State.RESUME_SWIMMING:
 		_enter_swim_resume()
 	elif now == GameplayEvents.State.NORMAL:
-		if _stage_was_abandoned(prev):
+		var abandoned := _stage_was_abandoned(prev)
+		if abandoned:
 			_abandon_stage()
 		elif player and player.motion_lock:
 			_restore_swim_physics()
+		if not abandoned:
+			_note_swim_window(prev)
 	elif now == GameplayEvents.State.GAME_OVER:
 		_halt_dive()
 

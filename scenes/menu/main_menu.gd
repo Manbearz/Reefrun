@@ -243,56 +243,33 @@ func _ready() -> void:
 	_show_profile_hold_notice()
 
 
+func _add_speed_log_button() -> void:
+	var probe = preload("res://scripts/swim_speed_probe.gd")
+	if not probe.wanted():
+		return
+	var button := Button.new()
+	button.name = "SpeedLogButton"
+	button.text = "Speed log"
+	button.focus_mode = Control.FOCUS_NONE
+	var screen := RR.screen_size()
+	var insets := RR.display_insets(screen)
+	button.position = Vector2(screen.x - insets.z - 156.0, insets.y + 8.0)
+	button.size = Vector2(144.0, 36.0)
+	var log = preload("res://scripts/swim_speed_log.gd")
+	button.pressed.connect(func() -> void: log.present(self))
+	_home.add_child(button)
+
+
 func _show_profile_hold_notice() -> void:
 	if GameSession.claim_profile_hold_notice() == "":
 		return
-	var layer := Control.new()
-	layer.name = "ProfileHoldNotice"
-	layer.z_index = 200
-	layer.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(layer)
-	var dim := ColorRect.new()
-	dim.color = Palette.SHADOW
-	dim.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP
-	layer.add_child(dim)
-	var panel := ColorRect.new()
-	panel.color = Palette.PANEL
-	panel.position = Vector2(36, 250)
-	panel.size = Vector2(RR.VIEW_W - 72, 340)
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(panel)
-	var lines: PackedStringArray = PackedStringArray([
-		"SAVE NOT READ",
-		"COINS AND PURCHASES",
-		"WILL NOT BE KEPT",
-		"UNLIMITED STILL PLAYS",
-	])
-	var y := panel.position.y + 36.0
-	for line in lines:
-		var label := SpriteTextScript.new()
-		label.position = Vector2(panel.position.x, y)
-		label.configure(line, 22, Vector2(panel.size.x, 32), HORIZONTAL_ALIGNMENT_CENTER, false, true)
-		layer.add_child(label)
-		y += 42.0
-	var ok := ColorRect.new()
-	ok.color = Palette.SAND
-	ok.position = Vector2(panel.position.x + (panel.size.x - 180.0) * 0.5, panel.position.y + panel.size.y - 78.0)
-	ok.size = Vector2(180, 52)
-	ok.mouse_filter = Control.MOUSE_FILTER_STOP
-	layer.add_child(ok)
-	var ok_label := SpriteTextScript.new()
-	ok_label.configure("OK", 22, ok.size, HORIZONTAL_ALIGNMENT_CENTER)
-	ok.add_child(ok_label)
-	ok.gui_input.connect(func(event: InputEvent) -> void:
-		var pressed := false
-		if event is InputEventMouseButton:
-			pressed = (event as InputEventMouseButton).pressed
-		elif event is InputEventScreenTouch:
-			pressed = (event as InputEventScreenTouch).pressed
-		if pressed:
-			layer.queue_free()
+	var prompt := preload("res://scripts/menu_prompt.gd").new()
+	prompt.name = "ProfileHoldNotice"
+	prompt.z_index = 200
+	add_child(prompt)
+	prompt.show_message(
+		"Save not read. Coins and purchases will not be kept. Unlimited still plays.",
+		[{"label": "OK", "call": func() -> void: prompt.queue_free()}]
 	)
 
 
@@ -364,6 +341,9 @@ func _mark_input_handled() -> void:
 
 
 func _on_menu_touch_press(pos: Vector2) -> void:
+	if _modal_touch(pos):
+		_mark_input_handled()
+		return
 	if _missions and _missions.mode() == "board":
 		if not _missions.card_contains(pos):
 			_close_missions()
@@ -389,9 +369,35 @@ func _on_menu_touch_press(pos: Vector2) -> void:
 
 
 func _on_menu_touch_release(pos: Vector2) -> void:
+	if _modal_open():
+		_mark_input_handled()
+		return
 	if _hat_pressing:
 		_end_hat_drag(_hat_local(pos))
 		_mark_input_handled()
+
+
+func _modal_open() -> bool:
+	if get_node_or_null("SwimSpeedLog") != null:
+		return true
+	if _account_sheet != null and _account_sheet.visible:
+		return true
+	return get_node_or_null("ProfileHoldNotice") != null
+
+
+func _modal_touch(pos: Vector2) -> bool:
+	var speed_log := get_node_or_null("SwimSpeedLog")
+	if speed_log != null:
+		_press_button_in(speed_log, pos)
+		return true
+	if _account_sheet != null and _account_sheet.visible and _account_sheet.has_method("press_at"):
+		_account_sheet.press_at(pos)
+		return true
+	var hold := get_node_or_null("ProfileHoldNotice")
+	if hold != null and hold.has_method("press_at"):
+		hold.press_at(pos)
+		return true
+	return false
 
 
 func _hat_contains(pos: Vector2) -> bool:
@@ -524,6 +530,7 @@ func _build_home(card_size: Vector2) -> void:
 	add_child(_account_sheet)
 	if AdConfig.monetization_mode() == "diagnostic":
 		add_child(preload("res://scenes/menu/consent_debug_panel.gd").new())
+	_add_speed_log_button()
 
 
 func _build_scores() -> void:

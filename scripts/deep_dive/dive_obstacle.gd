@@ -495,6 +495,10 @@ static func masks_ready() -> bool:
 	return _warm_started and _warm_ids.is_empty()
 
 
+static func mask_cache_count() -> int:
+	return _masks.size()
+
+
 # One texture per call so the loading bar can keep moving. Uses the same
 # load() path as gameplay. An unreadable image is not stored.
 static func warm_one_mask() -> bool:
