@@ -4,6 +4,8 @@ const Links := preload("res://scripts/public_links.gd")
 const AccountDeletion := preload("res://scripts/account/account_deletion.gd")
 const MenuPromptScript := preload("res://scripts/menu_prompt.gd")
 
+signal closed
+
 var _prompt: Control
 var _reset_armed := false
 var _busy := false
@@ -130,6 +132,7 @@ func _close() -> void:
 	if notice == AccountDeletion.CONFIRMED or notice == AccountDeletion.DEVICE_RESET:
 		GameSession.acknowledge_account_deletion_notice()
 	visible = false
+	closed.emit()
 
 
 func _open_privacy() -> void:

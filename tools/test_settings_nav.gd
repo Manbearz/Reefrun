@@ -1,0 +1,315 @@
+extends SceneTree
+
+# Main menu settings navigation. Headless cannot present the native UMP form.
+# Godot --headless --path . --script res://tools/test_settings_nav.gd
+
+
+func _initialize() -> void:
+	ProjectSettings.set_setting("network/http_proxy/host", "127.0.0.1")
+	ProjectSettings.set_setting("network/http_proxy/port", 9)
+	OS.set_environment("REEFRUN_SEAL_NETWORK", "1")
+
+
+func _init() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	var failed = 0
+	var session = root.get_node("GameSession")
+	var saved_id = str(session.player_id)
+	var saved_phase = str(session.account_deletion_phase)
+	var menu = load("res://scenes/menu/main_menu.tscn").instantiate()
+	root.add_child(menu)
+	menu.set_process(false)
+	menu.set_process_input(false)
+	await process_frame
+	var hold = menu.get_node_or_null("ProfileHoldNotice")
+	if hold != null:
+		hold.visible = false
+		hold.free()
+	failed += _check("production_hides_diagnostics", _production_quiet(menu))
+	failed += _check("home_has_cog_only", _cog(menu))
+	failed += _check("iphone13_safe_cog", _iphone_cog(menu))
+	failed += _check("settings_account_round_trip", _account_round_trip(menu, session))
+	failed += _check("privacy_round_trip", _privacy_round_trip(menu))
+	await process_frame
+	failed += _check("ump_opens_only_when_required", _ump(menu))
+	await process_frame
+	failed += _check("rapid_taps_stay_single", _rapid(menu))
+	failed += _check("modal_blocks_menu", _blocked(menu))
+	failed += _check("pause_privacy_remains", _pause_label())
+	var diag = _diagnostic_menu()
+	failed += _check("diagnostic_keeps_speed_log", diag)
+	session.player_id = saved_id
+	session.account_deletion_phase = saved_phase
+	print("[settings-nav] failed=%d" % failed)
+	quit(0 if failed == 0 else 1)
+
+
+func _production_quiet(menu) -> bool:
+	var ads = load("res://scripts/ads/ad_config.gd")
+	if str(ads.mode_for_platform("ios")) != "production":
+		return false
+	if str(ads.monetization_mode()) == "diagnostic":
+		return false
+	if menu.find_child("SpeedLogButton", true, false) != null:
+		return false
+	for child in menu.get_children():
+		var script = child.get_script()
+		if script != null and str(script.resource_path).ends_with("consent_debug_panel.gd"):
+			return false
+	return _home_button(menu, "SettingsButton") != null
+
+
+func _cog(menu) -> bool:
+	var button = _home_button(menu, "SettingsButton")
+	if button == null:
+		return false
+	var icon = button.get_node_or_null("SettingsIcon") as TextureRect
+	if icon == null or icon.texture == null:
+		return false
+	var image = icon.texture.get_image()
+	if image == null or image.get_width() < 8:
+		return false
+	var corner = image.get_pixel(0, 0)
+	var home_account = false
+	var home = button.get_parent()
+	for node in home.find_children("", "SpriteText", true, false):
+		if str(node._text) == "ACCOUNT" or str(node._text) == "PRIVACY CHOICES":
+			home_account = true
+	return (
+		corner.a < 0.05
+		and icon.size.x + 8.0 < button.size.x
+		and icon.size.y + 8.0 < button.size.y
+		and button.position.x >= 12.0
+		and button.position.y >= 12.0
+		and not home_account
+	)
+
+
+func _iphone_cog(menu) -> bool:
+	var screen = Vector2(540.0, 540.0 * 844.0 / 390.0)
+	var insets = Vector4(0.0, 47.0 * 540.0 / 390.0, 0.0, 34.0 * 540.0 / 390.0)
+	var rect: Rect2 = menu._settings_button_rect(screen, insets)
+	var icon = Vector2(40.0, 40.0)
+	return (
+		rect.position.x >= insets.x + 12.0 - 0.1
+		and rect.position.y >= insets.y + 12.0 - 0.1
+		and rect.end.x <= screen.x - insets.z + 0.1
+		and rect.end.y <= screen.y - insets.w + 0.1
+		and rect.size.x >= icon.x + 16.0
+		and rect.size.y >= icon.y + 16.0
+	)
+
+
+func _account_round_trip(menu, session) -> bool:
+	session.player_id = "settings-nav-player"
+	menu._open_settings()
+	menu._open_settings()
+	var settings = menu.get_node_or_null("SettingsOverlay")
+	if settings == null or not _has_label(settings, "ACCOUNT") or not _has_label(settings, "PRIVACY SETTINGS"):
+		return false
+	if not _inside(settings):
+		return false
+	if not _press_label(settings, "ACCOUNT"):
+		return false
+	if settings.visible or menu._account_sheet == null or not menu._account_sheet.visible:
+		return false
+	var sheet_prompt = menu._account_sheet.get_child(0)
+	var body = ""
+	var text = sheet_prompt.get_node_or_null("Body")
+	if text != null:
+		body = str(text._text)
+	var confirming = body.find("DELETE THIS ACCOUNT") >= 0 and _has_label(sheet_prompt, "DELETE ACCOUNT") and _has_label(sheet_prompt, "CANCEL")
+	var phase_before = str(session.account_deletion_phase)
+	if not confirming or not _press_label(sheet_prompt, "CANCEL"):
+		return false
+	return (
+		not menu._account_sheet.visible
+		and settings.visible
+		and str(session.account_deletion_phase) == phase_before
+		and menu.get_node_or_null("SettingsOverlay") != null
+	)
+
+
+func _privacy_round_trip(menu) -> bool:
+	var settings = menu.get_node_or_null("SettingsOverlay")
+	if settings == null or not settings.visible:
+		menu._open_settings()
+		settings = menu.get_node_or_null("SettingsOverlay")
+	if settings == null or not _press_label(settings, "PRIVACY SETTINGS"):
+		return false
+	menu._open_privacy_settings()
+	var privacy = menu.get_node_or_null("PrivacySettings")
+	if privacy == null or settings.visible or not privacy.visible:
+		return false
+	if _has_label(privacy, "PRIVACY CHOICES") or not _has_label(privacy, "PRIVACY POLICY"):
+		return false
+	if not _inside(privacy):
+		return false
+	if not _press_close(privacy):
+		return false
+	return not privacy.visible and settings.visible and not _has_label(privacy, "PRIVACY CHOICES")
+
+
+func _ump(menu) -> bool:
+	var ads = root.get_node("RewardedAds")
+	var saved = ads._provider
+	var probe = PrivacyProbe.new()
+	ads._provider = probe
+	probe.required = false
+	menu._open_privacy_settings()
+	var privacy = menu.get_node_or_null("PrivacySettings")
+	if privacy == null:
+		ads._provider = saved
+		probe.free()
+		return false
+	menu._fill_privacy_settings()
+	var blocked: bool = not _has_label(privacy, "PRIVACY CHOICES") and probe.opened == 0
+	menu._open_privacy_choices()
+	blocked = blocked and probe.opened == 0
+	probe.required = true
+	menu._fill_privacy_settings()
+	var opened = false
+	if _has_label(privacy, "PRIVACY CHOICES") and _press_label(privacy, "PRIVACY CHOICES"):
+		opened = probe.opened == 1 and privacy.visible
+	probe.required = false
+	menu._fill_privacy_settings()
+	var dropped: bool = not _has_label(privacy, "PRIVACY CHOICES") and probe.opened == 1
+	if privacy.visible:
+		menu._close_privacy_settings()
+	var settings = menu.get_node_or_null("SettingsOverlay")
+	var back: bool = settings != null and settings.visible
+	ads._provider = saved
+	probe.free()
+	return blocked and opened and dropped and back
+
+
+func _rapid(menu) -> bool:
+	for _i in 4:
+		menu._open_settings()
+	var count = 0
+	for child in menu.get_children():
+		if str(child.name) == "SettingsOverlay":
+			count += 1
+	if count != 1:
+		return false
+	for _j in 3:
+		menu._open_privacy_settings()
+	var privacy_count = 0
+	for child in menu.get_children():
+		if str(child.name) == "PrivacySettings":
+			privacy_count += 1
+	return privacy_count == 1
+
+
+func _blocked(menu) -> bool:
+	var settings = menu.get_node_or_null("SettingsOverlay")
+	if settings == null:
+		return false
+	if settings.visible == false:
+		menu._close_privacy_settings()
+	var launching_before: bool = bool(menu._launching)
+	menu._on_menu_touch_press(Vector2(270, 700))
+	var consumed: bool = menu._modal_touch(Vector2(2, 2))
+	if not (bool(menu._launching) == launching_before and consumed and settings.visible):
+		return false
+	if not _press_close(settings):
+		return false
+	return not settings.visible and menu._account_sheet != null and not menu._account_sheet.visible and not menu._modal_open()
+
+
+func _diagnostic_menu() -> bool:
+	OS.set_environment("REEFRUN_SWIM_DIAG", "1")
+	var menu = load("res://scenes/menu/main_menu.tscn").instantiate()
+	root.add_child(menu)
+	menu.set_process(false)
+	menu.set_process_input(false)
+	var speed = menu.find_child("SpeedLogButton", true, false)
+	var cog = menu.find_child("SettingsButton", true, false)
+	var consent = false
+	for child in menu.get_children():
+		var script = child.get_script()
+		if script != null and str(script.resource_path).ends_with("consent_debug_panel.gd"):
+			consent = true
+	var ok = speed != null and cog != null and not consent
+	menu.free()
+	OS.set_environment("REEFRUN_SWIM_DIAG", "")
+	return ok
+
+
+func _pause_label() -> bool:
+	var menu = FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
+	var game = FileAccess.get_file_as_string("res://scenes/game/game.gd")
+	var choices = menu.find("func _open_privacy_choices")
+	var show = menu.find("show_privacy_options()", choices)
+	var gate = menu.find("privacy_options_required()", choices)
+	return (
+		game.find("PRIVACY CHOICES") >= 0
+		and menu.find("PRIVACY CHOICES") >= 0
+		and choices >= 0
+		and gate >= 0
+		and show > gate
+		and menu.find('monetization_mode() == "diagnostic"') >= 0
+	)
+
+
+func _home_button(menu, node_name: String):
+	return menu.find_child(node_name, true, false)
+
+
+func _has_label(prompt, label: String) -> bool:
+	for child in prompt.get_children():
+		if child is BaseButton and child.visible and str(child.get_meta("prompt_label", "")) == label:
+			return true
+	return false
+
+
+func _press_label(prompt, label: String) -> bool:
+	for child in prompt.get_children():
+		if child is BaseButton and child.visible and str(child.get_meta("prompt_label", "")) == label:
+			return bool(prompt.press_at(child.get_global_rect().get_center()))
+	return false
+
+
+func _press_close(prompt) -> bool:
+	var close = prompt.get_node_or_null("ClosePrompt") as Control
+	if close == null:
+		return false
+	return bool(prompt.press_at(close.get_global_rect().get_center()))
+
+
+func _inside(prompt) -> bool:
+	var panel = prompt.get_node_or_null("Panel") as Control
+	var body = prompt.get_node_or_null("Body") as Control
+	var close = prompt.get_node_or_null("ClosePrompt") as Control
+	if panel == null or body == null or close == null:
+		return false
+	var screen = RR.screen_size()
+	var panel_rect = Rect2(panel.position, panel.size)
+	var body_rect = Rect2(body.position, body.size)
+	var close_rect = Rect2(close.position, close.size)
+	if not Rect2(Vector2.ZERO, screen).encloses(panel_rect):
+		return false
+	if not panel_rect.grow(1.0).encloses(body_rect):
+		return false
+	return panel_rect.grow(1.0).encloses(close_rect)
+
+
+func _check(name: String, ok: bool) -> int:
+	print("[settings-nav] %s %s" % ["ok" if ok else "FAIL", name])
+	return 0 if ok else 1
+
+
+class PrivacyProbe extends RewardedAdProvider:
+	var required = false
+	var opened = 0
+
+	func privacy_options_required() -> bool:
+		return required
+
+	func show_privacy_options() -> void:
+		if not required:
+			return
+		opened += 1

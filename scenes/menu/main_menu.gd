@@ -4,6 +4,11 @@ const SpriteTextScript := preload("res://scripts/sprite_text.gd")
 const ButtonFeedbackScript := preload("res://scripts/button_feedback.gd")
 const DailyAttemptScript := preload("res://scripts/daily_attempt.gd")
 const DailyTestModeScript := preload("res://scripts/daily_test_mode.gd")
+const MenuPromptScript := preload("res://scripts/menu_prompt.gd")
+const PublicLinksScript := preload("res://scripts/public_links.gd")
+const SETTINGS_HIT := 72.0
+const SETTINGS_ICON := 40.0
+const SETTINGS_MARGIN := 12.0
 const OVERLAY_W := 1145.0
 const OVERLAY_H := 1374.0
 const SCORE_W := 941.0
@@ -146,9 +151,8 @@ var _daily_button: Button
 var _mode_unlimited: Button
 var _mode_back: Button
 var _mission_button: Button
-var _privacy_button: Button
-var _account_button: Button
 var _account_sheet: Control
+var _return_to_settings := false
 var _missions: DailyMissionsOverlay
 var _modes_return := false
 var _mode_token := 0
@@ -224,8 +228,8 @@ func _ready() -> void:
 	if not get_viewport().size_changed.is_connected(_sync_menu_anchor):
 		get_viewport().size_changed.connect(_sync_menu_anchor)
 	var ads := get_node_or_null("/root/RewardedAds")
-	if ads and ads.has_signal("privacy_options_changed") and not ads.privacy_options_changed.is_connected(_sync_privacy_button):
-		ads.privacy_options_changed.connect(_sync_privacy_button)
+	if ads and ads.has_signal("privacy_options_changed") and not ads.privacy_options_changed.is_connected(_on_privacy_options_changed):
+		ads.privacy_options_changed.connect(_on_privacy_options_changed)
 	_sync_menu_anchor()
 	if GameSession.has_signal("editor_daily_test_changed") and not GameSession.editor_daily_test_changed.is_connected(_on_editor_daily_test_changed):
 		GameSession.editor_daily_test_changed.connect(_on_editor_daily_test_changed)
@@ -263,7 +267,7 @@ func _add_speed_log_button() -> void:
 func _show_profile_hold_notice() -> void:
 	if GameSession.claim_profile_hold_notice() == "":
 		return
-	var prompt := preload("res://scripts/menu_prompt.gd").new()
+	var prompt := MenuPromptScript.new()
 	prompt.name = "ProfileHoldNotice"
 	prompt.z_index = 200
 	add_child(prompt)
@@ -378,24 +382,42 @@ func _on_menu_touch_release(pos: Vector2) -> void:
 
 
 func _modal_open() -> bool:
-	if get_node_or_null("SwimSpeedLog") != null:
+	if _overlay_visible("SwimSpeedLog"):
 		return true
 	if _account_sheet != null and _account_sheet.visible:
+		return true
+	if _overlay_visible("PrivacySettings"):
+		return true
+	if _overlay_visible("SettingsOverlay"):
 		return true
 	return get_node_or_null("ProfileHoldNotice") != null
 
 
+func _overlay_visible(node_name: String) -> bool:
+	var node := _live_overlay(node_name) as CanvasItem
+	return node != null and node.visible
+
+
 func _modal_touch(pos: Vector2) -> bool:
 	var speed_log := get_node_or_null("SwimSpeedLog")
-	if speed_log != null:
+	if speed_log != null and speed_log.visible:
 		_press_button_in(speed_log, pos)
 		return true
-	if _account_sheet != null and _account_sheet.visible and _account_sheet.has_method("press_at"):
-		_account_sheet.press_at(pos)
+	if _account_sheet != null and _account_sheet.visible:
+		if _account_sheet.has_method("press_at"):
+			_account_sheet.press_at(pos)
+		return true
+	var privacy := _live_overlay("PrivacySettings")
+	if privacy != null and privacy.visible and privacy.has_method("press_at"):
+		privacy.call("press_at", pos)
+		return true
+	var settings := _live_overlay("SettingsOverlay")
+	if settings != null and settings.visible and settings.has_method("press_at"):
+		settings.call("press_at", pos)
 		return true
 	var hold := get_node_or_null("ProfileHoldNotice")
 	if hold != null and hold.has_method("press_at"):
-		hold.press_at(pos)
+		hold.call("press_at", pos)
 		return true
 	return false
 
@@ -498,36 +520,11 @@ func _build_home(card_size: Vector2) -> void:
 	_build_fish_picker()
 	_build_hat_picker()
 	_build_personal_best()
-	_privacy_button = Button.new()
-	_privacy_button.flat = true
-	_privacy_button.focus_mode = Control.FOCUS_NONE
-	_privacy_button.visible = false
-	_privacy_button.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_privacy_button.custom_minimum_size = Vector2(240, 36)
-	_privacy_button.size = Vector2(240, 36)
-	_privacy_button.pressed.connect(func() -> void:
-		var ads := get_node_or_null("/root/RewardedAds")
-		if ads:
-			ads.show_privacy_options()
-	)
-	var privacy_label := SpriteTextScript.new()
-	privacy_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	privacy_label.configure("PRIVACY CHOICES", 16, Vector2(240, 28), HORIZONTAL_ALIGNMENT_CENTER)
-	_privacy_button.add_child(privacy_label)
-	_home.add_child(_privacy_button)
-	_account_button = Button.new()
-	_account_button.flat = true
-	_account_button.focus_mode = Control.FOCUS_NONE
-	_account_button.custom_minimum_size = Vector2(160, 36)
-	_account_button.size = Vector2(160, 36)
-	_account_button.pressed.connect(_open_account)
-	var account_label := SpriteTextScript.new()
-	account_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	account_label.configure("ACCOUNT", 16, Vector2(160, 28), HORIZONTAL_ALIGNMENT_CENTER)
-	_account_button.add_child(account_label)
-	_home.add_child(_account_button)
 	_account_sheet = preload("res://scenes/menu/account_sheet.gd").new()
 	add_child(_account_sheet)
+	if not _account_sheet.is_connected("closed", _on_account_sheet_closed):
+		_account_sheet.connect("closed", _on_account_sheet_closed)
+	_build_settings_button()
 	if AdConfig.monetization_mode() == "diagnostic":
 		add_child(preload("res://scenes/menu/consent_debug_panel.gd").new())
 	_add_speed_log_button()
@@ -620,7 +617,7 @@ func _sync_menu_anchor() -> void:
 	_place_lobby_edges()
 	_layout_mode_overlay()
 	_layout_scores()
-	_sync_privacy_button()
+	_layout_settings_button()
 	if _fish_clip:
 		_fish_clip.position.y = _layout_fish_y(_fish_clip.size.y)
 	if _hat_clip == null:
@@ -637,25 +634,163 @@ func _sync_menu_anchor() -> void:
 	_layout_personal_best()
 
 
-func _sync_privacy_button(_required: bool = false) -> void:
-	if _privacy_button == null:
+func _build_settings_button() -> void:
+	var button := Button.new()
+	button.name = "SettingsButton"
+	button.flat = true
+	button.focus_mode = Control.FOCUS_NONE
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	var empty := StyleBoxEmpty.new()
+	button.add_theme_stylebox_override("normal", empty)
+	button.add_theme_stylebox_override("hover", empty)
+	button.add_theme_stylebox_override("pressed", empty)
+	button.add_theme_stylebox_override("focus", empty)
+	button.add_theme_stylebox_override("disabled", empty)
+	var icon := TextureRect.new()
+	icon.name = "SettingsIcon"
+	icon.texture = Sprites.tex("cog_silver")
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	button.add_child(icon)
+	button.pressed.connect(_open_settings)
+	button.z_index = 40
+	_home.add_child(button)
+	_layout_settings_button()
+
+
+func _layout_settings_button() -> void:
+	if _home == null:
 		return
-	var ads := get_node_or_null("/root/RewardedAds")
-	var required := false
-	if ads != null and ads.has_method("privacy_options_required"):
-		required = bool(ads.privacy_options_required())
-	_privacy_button.visible = required
-	_privacy_button.mouse_filter = Control.MOUSE_FILTER_STOP if required else Control.MOUSE_FILTER_IGNORE
+	var button := _home.get_node_or_null("SettingsButton") as Control
+	if button == null:
+		return
 	var screen := RR.screen_size()
-	_privacy_button.position = Vector2((screen.x - _privacy_button.size.x) * 0.5, RR.screen_bottom() - 44.0)
-	_layout_account_button()
-
-
-func _layout_account_button() -> void:
-	if _account_button == null:
+	var rect := _settings_button_rect(screen, RR.display_insets(screen))
+	button.position = rect.position
+	button.size = rect.size
+	var icon := button.get_node_or_null("SettingsIcon") as Control
+	if icon == null:
 		return
-	var insets := RR.display_insets(RR.screen_size())
-	_account_button.position = Vector2(12.0 + insets.x, RR.screen_bottom() - 44.0 - insets.w)
+	var inset := (rect.size - Vector2(SETTINGS_ICON, SETTINGS_ICON)) * 0.5
+	icon.position = inset
+	icon.size = Vector2(SETTINGS_ICON, SETTINGS_ICON)
+
+
+func _settings_button_rect(screen: Vector2, insets: Vector4) -> Rect2:
+	var size := Vector2(SETTINGS_HIT, SETTINGS_HIT)
+	var origin := Vector2(insets.x + SETTINGS_MARGIN, insets.y + SETTINGS_MARGIN)
+	var max_x := maxf(insets.x, screen.x - insets.z - size.x)
+	var max_y := maxf(insets.y, screen.y - insets.w - size.y)
+	origin.x = clampf(origin.x, insets.x, max_x)
+	origin.y = clampf(origin.y, insets.y, max_y)
+	return Rect2(origin, size)
+
+
+func _live_overlay(node_name: String) -> Node:
+	var node := get_node_or_null(node_name)
+	if node == null or not is_instance_valid(node) or node.is_queued_for_deletion():
+		return null
+	return node
+
+
+func _open_settings() -> void:
+	if _modal_open():
+		return
+	if _live_overlay("SettingsOverlay") != null:
+		return
+	var prompt := MenuPromptScript.new()
+	prompt.name = "SettingsOverlay"
+	prompt.z_index = 80
+	add_child(prompt)
+	prompt.show_message("SETTINGS", [
+		{"label": "ACCOUNT", "call": _open_account_from_settings},
+		{"label": "PRIVACY SETTINGS", "call": _open_privacy_settings},
+	], _close_settings)
+
+
+func _close_settings() -> void:
+	var settings := _live_overlay("SettingsOverlay")
+	if settings != null:
+		settings.visible = false
+		settings.queue_free()
+
+
+func _open_account_from_settings() -> void:
+	if _account_sheet != null and _account_sheet.visible:
+		return
+	var settings := _live_overlay("SettingsOverlay")
+	if settings != null:
+		settings.visible = false
+		_return_to_settings = true
+	_open_account()
+
+
+func _on_account_sheet_closed() -> void:
+	if not _return_to_settings:
+		return
+	_return_to_settings = false
+	var settings := _live_overlay("SettingsOverlay")
+	if settings != null:
+		settings.visible = true
+
+
+func _open_privacy_settings() -> void:
+	if _live_overlay("PrivacySettings") != null:
+		return
+	if _account_sheet != null and _account_sheet.visible:
+		return
+	var settings := _live_overlay("SettingsOverlay")
+	if settings != null:
+		settings.visible = false
+	var prompt := MenuPromptScript.new()
+	prompt.name = "PrivacySettings"
+	prompt.z_index = 90
+	add_child(prompt)
+	_fill_privacy_settings()
+
+
+func _fill_privacy_settings() -> void:
+	var prompt := _live_overlay("PrivacySettings")
+	if prompt == null or not prompt.has_method("show_message"):
+		return
+	var actions: Array = []
+	var ads := get_node_or_null("/root/RewardedAds")
+	if ads != null and ads.has_method("privacy_options_required") and bool(ads.privacy_options_required()):
+		actions.append({"label": "PRIVACY CHOICES", "call": _open_privacy_choices})
+	if PublicLinksScript.privacy_url() != "":
+		actions.append({"label": "PRIVACY POLICY", "call": _open_privacy_policy})
+	prompt.call("show_message", "PRIVACY SETTINGS", actions, _close_privacy_settings)
+
+
+func _open_privacy_choices() -> void:
+	var ads := get_node_or_null("/root/RewardedAds")
+	if ads == null or not ads.has_method("privacy_options_required") or not bool(ads.privacy_options_required()):
+		return
+	if ads.has_method("show_privacy_options"):
+		ads.show_privacy_options()
+
+
+func _open_privacy_policy() -> void:
+	var url := PublicLinksScript.privacy_url()
+	if url != "":
+		OS.shell_open(url)
+
+
+func _close_privacy_settings() -> void:
+	var privacy := _live_overlay("PrivacySettings")
+	if privacy != null:
+		privacy.visible = false
+		privacy.queue_free()
+	var settings := _live_overlay("SettingsOverlay")
+	if settings != null:
+		settings.visible = true
+
+
+func _on_privacy_options_changed(_required: bool = false) -> void:
+	if _live_overlay("PrivacySettings") != null:
+		_fill_privacy_settings()
 
 
 func _open_account() -> void:
