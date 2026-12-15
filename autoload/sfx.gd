@@ -5,6 +5,11 @@ const DIVE_VOICES := 3
 # Slide clips stay under the coin, harpoon, and death cues.
 const SLIDE_VOLUME := -20.0
 const RUSH_VOLUME := -16.0
+# Menu bed stays at the level the track already used. Gameplay is this
+# fraction of that linear loudness, so 0.12 is barely there and easy to retune.
+const MENU_MUSIC_DB := -16.0
+const GAMEPLAY_MUSIC_SCALE := 0.12
+const MUSIC_FADE_SEC := 0.75
 
 var _streams: Dictionary = {}
 var _players: Array[AudioStreamPlayer] = []
@@ -12,6 +17,10 @@ var _next_player := 0
 var _dive_players: Array[AudioStreamPlayer2D] = []
 var _music: AudioStreamPlayer
 var _music_suspended := false
+var _music_gameplay := false
+var _music_from_db := MENU_MUSIC_DB
+var _music_to_db := MENU_MUSIC_DB
+var _music_fade_t := 1.0
 var bypass_swim := false
 var _slide_lock_until := 0.0
 var _slide_distance := 0.0
@@ -53,6 +62,11 @@ func _ready() -> void:
 		_dive_players.append(voice)
 	_start_music()
 	prewarm()
+
+
+func _process(delta: float) -> void:
+	_sync_music_scene()
+	_advance_music_fade(delta)
 
 
 func play_death(volume_db: float = -10.0) -> void:
@@ -238,11 +252,61 @@ func set_suspended(suspended: bool) -> void:
 
 
 func _start_music() -> void:
+	if _music != null and is_instance_valid(_music):
+		return
 	var stream := load("res://assets/sfx/ambient.wav") as AudioStream
 	if stream == null:
 		return
 	_music = AudioStreamPlayer.new()
+	_music.process_mode = Node.PROCESS_MODE_ALWAYS
 	_music.stream = stream
-	_music.volume_db = -16.0
+	_music.volume_db = MENU_MUSIC_DB
+	_music_from_db = MENU_MUSIC_DB
+	_music_to_db = MENU_MUSIC_DB
+	_music_fade_t = 1.0
 	add_child(_music)
 	_music.play()
+
+
+func _gameplay_music_db() -> float:
+	return MENU_MUSIC_DB + linear_to_db(GAMEPLAY_MUSIC_SCALE)
+
+
+func _sync_music_scene() -> void:
+	var tree := get_tree()
+	if tree == null or tree.current_scene == null:
+		return
+	_note_music_scene(str(tree.current_scene.scene_file_path))
+
+
+# An empty path is the gap between scenes. Hold the current bed so a restart
+# does not fade up and back down, and does not start a second player.
+func _note_music_scene(path: String) -> void:
+	if path.is_empty() or _music == null:
+		return
+	var gameplay := path.ends_with("scenes/game/game.tscn")
+	if gameplay == _music_gameplay:
+		return
+	_music_gameplay = gameplay
+	_begin_music_fade(_gameplay_music_db() if gameplay else MENU_MUSIC_DB)
+
+
+func _begin_music_fade(target_db: float) -> void:
+	if _music == null:
+		return
+	if _music_fade_t >= 1.0 and is_equal_approx(_music.volume_db, target_db):
+		_music_to_db = target_db
+		return
+	_music_from_db = _music.volume_db
+	_music_to_db = target_db
+	_music_fade_t = 0.0
+
+
+func _advance_music_fade(delta: float) -> void:
+	if _music == null or _music_fade_t >= 1.0:
+		return
+	var span := maxf(MUSIC_FADE_SEC, 0.01)
+	_music_fade_t = minf(1.0, _music_fade_t + maxf(delta, 0.0) / span)
+	var shaped := _music_fade_t * _music_fade_t * (3.0 - 2.0 * _music_fade_t)
+	var mixed := lerpf(db_to_linear(_music_from_db), db_to_linear(_music_to_db), shaped)
+	_music.volume_db = linear_to_db(maxf(mixed, 0.0000001))
