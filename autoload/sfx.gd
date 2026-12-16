@@ -29,6 +29,9 @@ var _descend_at := -1.0
 var _ascend_at := -1.0
 var dive_slide_plays := 0
 var lane_swim_plays := 0
+var last_fish_plays := 0
+var new_best_plays := 0
+var haptic_nudges := 0
 
 
 func _ready() -> void:
@@ -46,6 +49,10 @@ func _ready() -> void:
 	_streams["dive_slide_long"] = load("res://assets/sfx/dive_slide_long.wav")
 	_streams["dive_descend"] = load("res://assets/sfx/dive_descend.wav")
 	_streams["dive_ascend"] = load("res://assets/sfx/dive_ascend.wav")
+	# Built once at boot. Last fish is a short major arpeggio; the personal
+	# best is a higher, shorter sparkle.
+	_streams["last_fish"] = _make_chime([523.25, 659.25, 783.99], 0.16, 0.15)
+	_streams["new_best"] = _make_chime([1174.66, 1567.98, 1975.53, 2349.32], 0.07, 0.55)
 	bypass_swim = _detect_bypass_swim()
 	for i in POOL_SIZE:
 		var player := AudioStreamPlayer.new()
@@ -67,6 +74,55 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	_sync_music_scene()
 	_advance_music_fade(delta)
+	_ensure_music_playing()
+
+
+func play_last_fish() -> void:
+	if not _effects_open():
+		return
+	play("last_fish", -8.0)
+	last_fish_plays += 1
+	_nudge_haptic()
+
+
+func play_new_best() -> void:
+	if not _effects_open():
+		return
+	play("new_best", -8.0)
+	new_best_plays += 1
+
+
+func _nudge_haptic() -> void:
+	if not _effects_open() or not OS.has_feature("mobile"):
+		return
+	Input.vibrate_handheld(14)
+	haptic_nudges += 1
+
+
+func _make_chime(freqs: Array, note_sec: float, sparkle: float) -> AudioStreamWAV:
+	var rate := 22050
+	var note_n := maxi(1, int(round(float(rate) * note_sec)))
+	var total := note_n * freqs.size()
+	var pcm := PackedByteArray()
+	pcm.resize(total * 2)
+	var cursor := 0
+	for step in freqs.size():
+		var freq := float(freqs[step])
+		for s in note_n:
+			var t := float(s) / float(rate)
+			var env := exp(-3.2 * t / maxf(note_sec, 0.01))
+			var attack := clampf(float(s) / 36.0, 0.0, 1.0)
+			var wave := sin(TAU * freq * t) + sparkle * sin(TAU * freq * 2.02 * t)
+			var sample := clampf(wave * env * attack * 0.22, -1.0, 1.0)
+			pcm.encode_s16(cursor, int(sample * 32767.0))
+			cursor += 2
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = rate
+	stream.stereo = false
+	stream.loop_mode = AudioStreamWAV.LOOP_DISABLED
+	stream.data = pcm
+	return stream
 
 
 func play_death(volume_db: float = -10.0) -> void:
@@ -178,7 +234,7 @@ func stop(id: String) -> void:
 
 
 func prewarm() -> void:
-	for id in ["swim", "checkpoint", "coin", "grappling", "whoosh"]:
+	for id in ["swim", "checkpoint", "coin", "grappling", "whoosh", "last_fish", "new_best"]:
 		play(id, -80.0)
 	if _dive_players.is_empty():
 		return
@@ -243,6 +299,8 @@ func set_suspended(suspended: bool) -> void:
 	_music_suspended = suspended
 	if _music != null:
 		_music.stream_paused = suspended
+		if not suspended and not _music.playing:
+			_music.play()
 	for voice in _dive_players:
 		voice.stream_paused = suspended
 		if suspended and voice.playing:
@@ -254,17 +312,30 @@ func set_suspended(suspended: bool) -> void:
 func _start_music() -> void:
 	if _music != null and is_instance_valid(_music):
 		return
-	var stream := load("res://assets/sfx/ambient.wav") as AudioStream
-	if stream == null:
+	var loaded := load("res://assets/sfx/ambient.wav") as AudioStreamWAV
+	if loaded == null:
 		return
+	# The QOA import stores loop_end as 0, so the 18-second bed plays once
+	# during boot and then stays stopped. Give this copy a real loop region.
+	var stream := loaded.duplicate() as AudioStreamWAV
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_begin = 0
+	stream.loop_end = maxi(1, int(round(stream.mix_rate * stream.get_length())))
 	_music = AudioStreamPlayer.new()
 	_music.process_mode = Node.PROCESS_MODE_ALWAYS
+	_music.bus = "Master"
 	_music.stream = stream
 	_music.volume_db = MENU_MUSIC_DB
 	_music_from_db = MENU_MUSIC_DB
 	_music_to_db = MENU_MUSIC_DB
 	_music_fade_t = 1.0
 	add_child(_music)
+	_music.play()
+
+
+func _ensure_music_playing() -> void:
+	if _music == null or _music_suspended or _music.stream_paused or _music.playing:
+		return
 	_music.play()
 
 

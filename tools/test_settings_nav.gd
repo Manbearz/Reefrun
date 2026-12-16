@@ -80,18 +80,26 @@ func _cog(menu) -> bool:
 		if str(node._text) == "ACCOUNT" or str(node._text) == "PRIVACY CHOICES":
 			home_account = true
 	var ratio = float(icon.texture.get_width()) / float(icon.texture.get_height())
+	var center = button.position + button.size * 0.5
+	var shadow = button.get_node_or_null("SettingsShadow") as TextureRect
 	return (
 		corner.a < 0.05
 		and icon.size.x + 8.0 < button.size.x
 		and icon.size.y + 8.0 < button.size.y
-		and is_equal_approx(icon.size.x, 40.0)
-		and is_equal_approx(icon.size.y, 40.0)
-		and is_equal_approx(button.size.x, 72.0)
-		and is_equal_approx(button.size.y, 72.0)
+		and is_equal_approx(icon.size.x, 52.0)
+		and is_equal_approx(icon.size.y, 52.0)
+		and is_equal_approx(button.size.x, 93.6)
+		and is_equal_approx(button.size.y, 93.6)
+		and is_equal_approx(center.x, 48.0)
+		and is_equal_approx(center.y, 48.0)
+		and is_equal_approx(icon.position.x, (button.size.x - icon.size.x) * 0.5)
+		and is_equal_approx(icon.position.y, (button.size.y - icon.size.y) * 0.5)
 		and ratio > 0.9
 		and ratio < 1.1
-		and button.position.x >= 12.0
-		and button.position.y >= 12.0
+		and icon.material is ShaderMaterial
+		and shadow != null
+		and shadow.size.x > icon.size.x
+		and shadow.modulate.r < 0.15
 		and not home_account
 	)
 
@@ -100,14 +108,20 @@ func _iphone_cog(menu) -> bool:
 	var screen = Vector2(540.0, 540.0 * 844.0 / 390.0)
 	var insets = Vector4(0.0, 47.0 * 540.0 / 390.0, 0.0, 34.0 * 540.0 / 390.0)
 	var rect: Rect2 = menu._settings_button_rect(screen, insets)
-	var icon = Vector2(40.0, 40.0)
+	var center = rect.position + rect.size * 0.5
+	var expected = Vector2(insets.x, insets.y) + Vector2(48.0, 48.0)
+	var min_touch = 44.0 * 540.0 / 360.0
 	return (
-		rect.position.x >= insets.x + 12.0 - 0.1
-		and rect.position.y >= insets.y + 12.0 - 0.1
+		absf(center.x - expected.x) < 0.2
+		and absf(center.y - expected.y) < 0.2
+		and rect.position.x >= insets.x - 0.1
+		and rect.position.y >= insets.y - 0.1
 		and rect.end.x <= screen.x - insets.z + 0.1
 		and rect.end.y <= screen.y - insets.w + 0.1
-		and rect.size.x >= icon.x + 16.0
-		and rect.size.y >= icon.y + 16.0
+		and rect.size.x >= min_touch
+		and rect.size.y >= min_touch
+		and rect.size.x >= 52.0 + 16.0
+		and rect.size.y >= 52.0 + 16.0
 	)
 
 

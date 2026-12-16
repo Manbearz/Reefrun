@@ -14,7 +14,27 @@ func _run() -> void:
 	sfx.set_process(false)
 	var music = sfx._music
 	var stream = music.stream
+	var wav := music.stream as AudioStreamWAV
 	failed += _check("menu_bed", music != null and music.playing and is_equal_approx(music.volume_db, -16.0) and music.process_mode == Node.PROCESS_MODE_ALWAYS)
+	failed += _check("loops", wav != null and wav.loop_mode == AudioStreamWAV.LOOP_FORWARD and wav.loop_end > wav.loop_begin and wav.get_length() > 10.0)
+	var imported := load("res://assets/sfx/ambient.wav") as AudioStreamWAV
+	var region := 0
+	if wav != null:
+		region = int(round(wav.mix_rate * wav.get_length()))
+	var import_end := -1
+	var runtime_end := -1
+	if imported != null:
+		import_end = imported.loop_end
+	if wav != null:
+		runtime_end = wav.loop_end
+	var import_ignored: bool = imported != null and imported.loop_end <= 0
+	var runtime_region: bool = wav != null and abs(wav.loop_end - region) <= 1 and wav.loop_begin == 0
+	failed += _check("import_loop_repaired", import_ignored and runtime_region, "import_end=%s runtime_end=%s samples=%s" % [import_end, runtime_end, region])
+	var master := AudioServer.get_bus_index("Master")
+	var music_bus: String = str(music.bus)
+	if music_bus == "":
+		music_bus = "Master"
+	failed += _check("music_bus", AudioServer.bus_count == 1 and AudioServer.get_bus_name(0) == "Master" and AudioServer.get_bus_index(music_bus) == master and not AudioServer.is_bus_mute(master))
 	failed += _check("one_player", _music_players(sfx, stream) == 1)
 	sfx._start_music()
 	failed += _check("second_start_ignored", sfx._music == music and _music_players(sfx, stream) == 1)
@@ -97,6 +117,9 @@ func _run() -> void:
 		await process_frame
 	var elapsed := float(Time.get_ticks_msec() - clock) / 1000.0
 	failed += _check("live_fade", elapsed >= 0.55 and elapsed <= 1.2 and absf(db_to_linear(music.volume_db) / menu_lin - 0.12) < 0.02, "elapsed=%.3f" % elapsed)
+	music.stop()
+	sfx._ensure_music_playing()
+	failed += _check("restarts_one_player", music.playing and not music.stream_paused and sfx._music == music and _music_players(sfx, music.stream) == 1)
 	print("[gameplay-music] failed=%d" % failed)
 	quit(0 if failed == 0 else 1)
 

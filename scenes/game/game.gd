@@ -13,6 +13,7 @@ const ButtonFeedbackScript := preload("res://scripts/button_feedback.gd")
 const PhysicsStepBudgetScript := preload("res://scripts/physics_step_budget.gd")
 const SwimProbeScript := preload("res://scripts/swim_speed_probe.gd")
 const SwimLogScript := preload("res://scripts/swim_speed_log.gd")
+const RunCelebrationsScript := preload("res://scripts/run_celebrations.gd")
 
 const SHARE_CARD_CROP_H := 798
 const SHARE_PLACE_RECT := Rect2(700, 398, 300, 100)
@@ -28,6 +29,7 @@ const DEATH_CARD_DELAY := 0.22
 
 var world: ReefWorld
 var hud: GameHUD
+var _celebrations: Node
 var player: ReefFish
 var ghosts: Array[ReefFish] = []
 var pipes: Array[PipePair] = []
@@ -290,6 +292,10 @@ func _ready() -> void:
 	hud = GameHUD.new()
 	hud.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(hud)
+	_celebrations = RunCelebrationsScript.new()
+	_celebrations.name = "Celebrations"
+	add_child(_celebrations)
+	_celebrations.setup(self)
 	if not get_viewport().size_changed.is_connected(_sync_screen_layout):
 		get_viewport().size_changed.connect(_sync_screen_layout)
 	_build_pause()
@@ -760,6 +766,8 @@ func _begin_run() -> void:
 	if started or finished:
 		return
 	_wipe_new_best = false
+	if _celebrations:
+		_celebrations.on_run_started()
 	started = true
 	# Locked for this swim. A later mode change cannot turn a Daily Challenge
 	# into mission progress, or an Unlimited swim into a Daily Challenge attempt.
@@ -1050,6 +1058,7 @@ func _physics_process(delta: float) -> void:
 			if ghost.alive:
 				ghost.tick(delta)
 	_debug_ghost_playback()
+	_note_celebrations()
 
 
 func _dive_holding() -> bool:
@@ -1264,6 +1273,14 @@ func _score_pipes() -> void:
 					_events.note_pipes_passed(score)
 				if _swim_probe != null:
 					_swim_probe.note_pipe()
+
+
+func _note_celebrations() -> void:
+	# Announcements, the crown, and the bursts are cosmetic. Score and swimming
+	# stay on the same path they already used.
+	if _celebrations == null or not started or finished or player == null:
+		return
+	_celebrations.observe(score, swimming, player.alive)
 
 
 func _alive_count() -> int:
@@ -2305,6 +2322,10 @@ func _show_over(rank: int, remaining: int) -> void:
 		_wipe_share.pressed.connect(_open_share_overlay)
 		overlay.add_child(_wipe_share)
 	_add_speed_log_button(overlay)
+	if _celebrations:
+		var gap_top := card_pos.y + 941.0 * card_scale + 1.0
+		var gap_height := card_pos.y + 991.0 * card_scale - 1.0 - gap_top
+		_celebrations.mount_result(overlay, card_pos.x, gap_top, card_size.x, gap_height, _wipe_new_best)
 
 
 func _add_speed_log_button(host: Node) -> void:

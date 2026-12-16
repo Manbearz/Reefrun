@@ -82,6 +82,10 @@ const SWIM_SAVE_MSEC := 2500
 # Production uses SWIM_SAVE_MSEC. Tests may shorten this; they must not write from physics.
 var swim_save_msec := SWIM_SAVE_MSEC
 var best_score: int = 0
+# -1 means that mode has no stored high yet, so best_score still applies.
+# These do not change leaderboard submission or attempt limits.
+var best_score_daily: int = -1
+var best_score_unlimited: int = -1
 var best_rank: int = 100
 var games_played: int = 0
 var daily: Array = []
@@ -667,6 +671,8 @@ func _clear_local_account(notice: String, restore_phase: String) -> bool:
 	player_name = ""
 	player_id = ""
 	best_score = 0
+	best_score_daily = -1
+	best_score_unlimited = -1
 	best_rank = 100
 	games_played = 0
 	course_seed = 0
@@ -993,10 +999,12 @@ func record_run(score: int, rank: int, alive_at_death: int, upload: bool = true,
 		last_score = score
 		last_rank = rank
 		last_alive_at_death = alive_at_death
+		var mode_prior := personal_best_for(match_mode)
 		if score > best_score:
 			best_score = score
 		if rank < best_rank:
 			best_rank = rank
+		_store_mode_best(mode_prior, score)
 		refresh_boards()
 		var name := visible_player_name()
 		_upsert(daily, name, score)
@@ -1017,6 +1025,22 @@ func record_run(score: int, rank: int, alive_at_death: int, upload: bool = true,
 		_save()
 	if upload:
 		_upload_recorded_run()
+
+
+func personal_best_for(mode: String) -> int:
+	if mode == MODE_DAILY and best_score_daily >= 0:
+		return best_score_daily
+	if mode == MODE_UNLIMITED and best_score_unlimited >= 0:
+		return best_score_unlimited
+	return best_score
+
+
+func _store_mode_best(prior: int, score: int) -> void:
+	var next := maxi(prior, score)
+	if match_mode == MODE_DAILY:
+		best_score_daily = next
+	elif match_mode == MODE_UNLIMITED:
+		best_score_unlimited = next
 
 
 func _result_token() -> String:
@@ -1260,6 +1284,8 @@ func _load() -> void:
 	if hat_index >= 0 and not owns_hat(hat_index):
 		hat_index = -1
 	best_score = int(cfg.get_value("stats", "best_score", 0))
+	best_score_daily = int(cfg.get_value("stats", "best_score_daily", -1))
+	best_score_unlimited = int(cfg.get_value("stats", "best_score_unlimited", -1))
 	best_rank = int(cfg.get_value("stats", "best_rank", 100))
 	games_played = int(cfg.get_value("stats", "games", 0))
 	course_seed = int(cfg.get_value("match", "course_seed", 0))
@@ -1370,6 +1396,8 @@ func _build_profile_cfg() -> ConfigFile:
 	cfg.set_value("player", "hat", hat_index)
 	cfg.set_value("player", "owned_hats", owned_hats)
 	cfg.set_value("stats", "best_score", best_score)
+	cfg.set_value("stats", "best_score_daily", best_score_daily)
+	cfg.set_value("stats", "best_score_unlimited", best_score_unlimited)
 	cfg.set_value("stats", "best_rank", best_rank)
 	cfg.set_value("stats", "games", games_played)
 	cfg.set_value("match", "course_seed", course_seed)

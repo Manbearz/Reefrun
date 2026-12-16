@@ -7,9 +7,12 @@ const DailyTestModeScript := preload("res://scripts/daily_test_mode.gd")
 const MenuPromptScript := preload("res://scripts/menu_prompt.gd")
 const ArtPromptScript := preload("res://scripts/art_prompt.gd")
 const PublicLinksScript := preload("res://scripts/public_links.gd")
-const SETTINGS_HIT := 72.0
-const SETTINGS_ICON := 40.0
-const SETTINGS_MARGIN := 12.0
+# The gear stays centered where the original 40px icon sat inside a 72px target.
+# Both grow by 30%. Sizes are content-viewport pixels, so desktop, web, and phones share one scale.
+const SETTINGS_ICON := 52.0
+const SETTINGS_HIT := 93.6
+const SETTINGS_CENTER := 48.0
+const SETTINGS_OUTLINE := 4.0
 const OVERLAY_W := 1145.0
 const OVERLAY_H := 1374.0
 const SCORE_W := 941.0
@@ -647,13 +650,28 @@ func _build_settings_button() -> void:
 	button.add_theme_stylebox_override("pressed", empty)
 	button.add_theme_stylebox_override("focus", empty)
 	button.add_theme_stylebox_override("disabled", empty)
+	var gear := Sprites.tex("settings_gear")
+	var shadow := TextureRect.new()
+	shadow.name = "SettingsShadow"
+	shadow.texture = gear
+	shadow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shadow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	shadow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	shadow.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	shadow.modulate = Color(0.015, 0.05, 0.11, 0.8)
+	button.add_child(shadow)
 	var icon := TextureRect.new()
 	icon.name = "SettingsIcon"
-	icon.texture = Sprites.tex("settings_gear")
+	icon.texture = gear
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	var shader := Shader.new()
+	shader.code = "shader_type canvas_item; void fragment() { vec4 tex = texture(TEXTURE, UV); vec3 color = (tex.rgb - vec3(0.5)) * 1.12 + vec3(0.5) + vec3(0.045); COLOR = vec4(clamp(color, vec3(0.0), vec3(1.0)), tex.a); }"
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	icon.material = material
 	button.add_child(icon)
 	button.pressed.connect(_open_settings)
 	button.z_index = 40
@@ -674,14 +692,21 @@ func _layout_settings_button() -> void:
 	var icon := button.get_node_or_null("SettingsIcon") as Control
 	if icon == null:
 		return
-	var inset := (rect.size - Vector2(SETTINGS_ICON, SETTINGS_ICON)) * 0.5
-	icon.position = inset
-	icon.size = Vector2(SETTINGS_ICON, SETTINGS_ICON)
+	var icon_size := Vector2(SETTINGS_ICON, SETTINGS_ICON)
+	var icon_pos := (rect.size - icon_size) * 0.5
+	icon.position = icon_pos
+	icon.size = icon_size
+	var shadow := button.get_node_or_null("SettingsShadow") as Control
+	if shadow != null:
+		var shadow_size := icon_size + Vector2(SETTINGS_OUTLINE, SETTINGS_OUTLINE)
+		shadow.position = icon_pos - Vector2(SETTINGS_OUTLINE, SETTINGS_OUTLINE) * 0.5
+		shadow.size = shadow_size
 
 
 func _settings_button_rect(screen: Vector2, insets: Vector4) -> Rect2:
 	var size := Vector2(SETTINGS_HIT, SETTINGS_HIT)
-	var origin := Vector2(insets.x + SETTINGS_MARGIN, insets.y + SETTINGS_MARGIN)
+	var center := Vector2(insets.x, insets.y) + Vector2(SETTINGS_CENTER, SETTINGS_CENTER)
+	var origin := center - size * 0.5
 	var max_x := maxf(insets.x, screen.x - insets.z - size.x)
 	var max_y := maxf(insets.y, screen.y - insets.w - size.y)
 	origin.x = clampf(origin.x, insets.x, max_x)
