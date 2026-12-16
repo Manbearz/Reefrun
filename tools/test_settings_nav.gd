@@ -38,6 +38,7 @@ func _run() -> void:
 	await process_frame
 	failed += _check("rapid_taps_stay_single", _rapid(menu))
 	failed += _check("modal_blocks_menu", _blocked(menu))
+	failed += _check("iphone13_panels_match", _panels_match())
 	failed += _check("pause_privacy_remains", _pause_label())
 	var diag = _diagnostic_menu()
 	failed += _check("diagnostic_keeps_speed_log", diag)
@@ -78,10 +79,17 @@ func _cog(menu) -> bool:
 	for node in home.find_children("", "SpriteText", true, false):
 		if str(node._text) == "ACCOUNT" or str(node._text) == "PRIVACY CHOICES":
 			home_account = true
+	var ratio = float(icon.texture.get_width()) / float(icon.texture.get_height())
 	return (
 		corner.a < 0.05
 		and icon.size.x + 8.0 < button.size.x
 		and icon.size.y + 8.0 < button.size.y
+		and is_equal_approx(icon.size.x, 40.0)
+		and is_equal_approx(icon.size.y, 40.0)
+		and is_equal_approx(button.size.x, 72.0)
+		and is_equal_approx(button.size.y, 72.0)
+		and ratio > 0.9
+		and ratio < 1.1
 		and button.position.x >= 12.0
 		and button.position.y >= 12.0
 		and not home_account
@@ -116,12 +124,13 @@ func _account_round_trip(menu, session) -> bool:
 		return false
 	if settings.visible or menu._account_sheet == null or not menu._account_sheet.visible:
 		return false
-	var sheet_prompt = menu._account_sheet.get_child(0)
+	var sheet_prompt = _visible_prompt(menu._account_sheet)
 	var body = ""
-	var text = sheet_prompt.get_node_or_null("Body")
+	var text = sheet_prompt.get_node_or_null("Body") if sheet_prompt != null else null
 	if text != null:
 		body = str(text._text)
-	var confirming = body.find("DELETE THIS ACCOUNT") >= 0 and _has_label(sheet_prompt, "DELETE ACCOUNT") and _has_label(sheet_prompt, "CANCEL")
+	var art = str(sheet_prompt.get_meta("art_id", "")) if sheet_prompt != null else ""
+	var confirming = (body.find("DELETE THIS ACCOUNT") >= 0 or art == "account_panel") and _has_label(sheet_prompt, "DELETE ACCOUNT") and _has_label(sheet_prompt, "CANCEL") and not _has_label(sheet_prompt, "PRIVACY POLICY")
 	var phase_before = str(session.account_deletion_phase)
 	if not confirming or not _press_label(sheet_prompt, "CANCEL"):
 		return false
@@ -144,7 +153,7 @@ func _privacy_round_trip(menu) -> bool:
 	var privacy = menu.get_node_or_null("PrivacySettings")
 	if privacy == null or settings.visible or not privacy.visible:
 		return false
-	if _has_label(privacy, "PRIVACY CHOICES") or not _has_label(privacy, "PRIVACY POLICY"):
+	if not _unavailable(privacy):
 		return false
 	if not _inside(privacy):
 		return false
@@ -166,17 +175,20 @@ func _ump(menu) -> bool:
 		probe.free()
 		return false
 	menu._fill_privacy_settings()
-	var blocked: bool = not _has_label(privacy, "PRIVACY CHOICES") and probe.opened == 0
+	var blocked: bool = _unavailable(privacy) and probe.opened == 0
 	menu._open_privacy_choices()
 	blocked = blocked and probe.opened == 0
 	probe.required = true
 	menu._fill_privacy_settings()
 	var opened = false
-	if _has_label(privacy, "PRIVACY CHOICES") and _press_label(privacy, "PRIVACY CHOICES"):
+	var available = str(privacy.get_meta("art_id", "")) == "privacy_panel"
+	var note = privacy.get_node_or_null("UnavailableNote")
+	available = available and (note == null or not note.visible)
+	if available and _has_label(privacy, "PRIVACY CHOICES") and _press_label(privacy, "PRIVACY CHOICES"):
 		opened = probe.opened == 1 and privacy.visible
 	probe.required = false
 	menu._fill_privacy_settings()
-	var dropped: bool = not _has_label(privacy, "PRIVACY CHOICES") and probe.opened == 1
+	var dropped: bool = _unavailable(privacy) and probe.opened == 1
 	if privacy.visible:
 		menu._close_privacy_settings()
 	var settings = menu.get_node_or_null("SettingsOverlay")
@@ -239,6 +251,48 @@ func _diagnostic_menu() -> bool:
 	return ok
 
 
+func _unavailable(privacy) -> bool:
+	var note = privacy.get_node_or_null("UnavailableNote")
+	return (
+		str(privacy.get_meta("art_id", "")) == "privacy_panel_unavailable"
+		and note != null
+		and note.visible
+		and str(note._text) == "CHOICES UNAVAILABLE"
+		and not _has_label(privacy, "PRIVACY CHOICES")
+		and _has_label(privacy, "PRIVACY POLICY")
+	)
+
+
+func _panels_match() -> bool:
+	var screen = Vector2(540.0, 540.0 * 844.0 / 390.0)
+	var insets = Vector4(0.0, 47.0 * 540.0 / 390.0, 0.0, 34.0 * 540.0 / 390.0)
+	var ids = ["settings_panel", "privacy_panel", "privacy_panel_unavailable", "account_panel"]
+	var width = -1.0
+	var center = -1.0
+	for id in ids:
+		var tex = root.get_node("Sprites").tex(id)
+		if tex == null:
+			return false
+		var extra = 0.0
+		if id == "privacy_panel_unavailable":
+			extra = 42.0
+		var rect = load("res://scripts/art_prompt.gd").fitted_panel(tex.get_size(), screen, insets, extra)
+		var tex_size = tex.get_size()
+		var aspect = tex_size.x / tex_size.y
+		if absf(rect.size.x / rect.size.y - aspect) > 0.01:
+			return false
+		if rect.size.x < 460.0:
+			return false
+		var mid = rect.position.x + rect.size.x * 0.5
+		if width < 0.0:
+			width = rect.size.x
+			center = mid
+		elif absf(rect.size.x - width) > 1.0 or absf(mid - center) > 1.0:
+			return false
+	var safe_center = insets.x + (screen.x - insets.x - insets.z) * 0.5
+	return absf(center - safe_center) < 1.0
+
+
 func _pause_label() -> bool:
 	var menu = FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
 	var game = FileAccess.get_file_as_string("res://scenes/game/game.gd")
@@ -280,21 +334,28 @@ func _press_close(prompt) -> bool:
 	return bool(prompt.press_at(close.get_global_rect().get_center()))
 
 
+func _visible_prompt(sheet):
+	if sheet == null:
+		return null
+	for child in sheet.get_children():
+		if child.visible:
+			return child
+	return null
+
+
 func _inside(prompt) -> bool:
 	var panel = prompt.get_node_or_null("Panel") as Control
-	var body = prompt.get_node_or_null("Body") as Control
 	var close = prompt.get_node_or_null("ClosePrompt") as Control
-	if panel == null or body == null or close == null:
+	if panel == null or close == null:
 		return false
 	var screen = RR.screen_size()
 	var panel_rect = Rect2(panel.position, panel.size)
-	var body_rect = Rect2(body.position, body.size)
 	var close_rect = Rect2(close.position, close.size)
+	if panel_rect.size.x < 64.0 or panel_rect.size.y < 64.0:
+		return false
 	if not Rect2(Vector2.ZERO, screen).encloses(panel_rect):
 		return false
-	if not panel_rect.grow(1.0).encloses(body_rect):
-		return false
-	return panel_rect.grow(1.0).encloses(close_rect)
+	return panel_rect.grow(4.0).encloses(close_rect)
 
 
 func _check(name: String, ok: bool) -> int:

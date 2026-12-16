@@ -3,10 +3,12 @@ extends Control
 const Links := preload("res://scripts/public_links.gd")
 const AccountDeletion := preload("res://scripts/account/account_deletion.gd")
 const MenuPromptScript := preload("res://scripts/menu_prompt.gd")
+const ArtPromptScript := preload("res://scripts/art_prompt.gd")
 
 signal closed
 
 var _prompt: Control
+var _art: Control
 var _reset_armed := false
 var _busy := false
 
@@ -18,6 +20,10 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_prompt = MenuPromptScript.new()
 	add_child(_prompt)
+	_art = ArtPromptScript.new()
+	_art.visible = false
+	_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_art)
 	_refresh()
 
 
@@ -27,7 +33,11 @@ func open_sheet() -> void:
 
 
 func press_at(pos: Vector2) -> bool:
-	if not visible or _prompt == null or not _prompt.has_method("press_at"):
+	if not visible:
+		return false
+	if _art != null and _art.visible and _art.has_method("press_at"):
+		return bool(_art.call("press_at", pos))
+	if _prompt == null or not _prompt.has_method("press_at"):
 		return false
 	return bool(_prompt.call("press_at", pos))
 
@@ -68,11 +78,10 @@ func _refresh() -> void:
 		_show(line, actions)
 		return
 	_reset_armed = false
-	var idle := "Delete this account? Scores, the name, ghosts, missions, coins, and cosmetics on this device are erased. This cannot be undone."
 	if GameSession.has_established_supabase_id():
-		actions.append({"label": "DELETE ACCOUNT", "call": _confirm_delete})
-	else:
-		idle = "This device has no online account to delete. Privacy Policy and Support are below."
+		_show_delete_art()
+		return
+	var idle := "This device has no online account to delete. Privacy Policy and Support are below."
 	actions.append({"label": "CANCEL", "call": _close})
 	_show(idle, actions)
 
@@ -87,8 +96,24 @@ func _link_actions() -> Array:
 
 
 func _show(message: String, actions: Array) -> void:
+	if _art != null:
+		_art.visible = false
+		_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if _prompt:
+		_prompt.visible = true
 		_prompt.call("show_message", message, actions)
+
+
+func _show_delete_art() -> void:
+	if _prompt != null:
+		_prompt.visible = false
+	if _art == null or not _art.has_method("show_art"):
+		return
+	var actions: Array = [{"label": "DELETE ACCOUNT", "call": _confirm_delete}]
+	if Links.support_url() != "":
+		actions.append({"label": "SUPPORT", "call": _open_support})
+	actions.append({"label": "CANCEL", "call": _close})
+	_art.call("show_art", "account_panel", actions, _close, ArtPromptScript.ACCOUNT_REGIONS)
 
 
 func _confirm_delete() -> void:

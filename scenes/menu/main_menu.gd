@@ -5,6 +5,7 @@ const ButtonFeedbackScript := preload("res://scripts/button_feedback.gd")
 const DailyAttemptScript := preload("res://scripts/daily_attempt.gd")
 const DailyTestModeScript := preload("res://scripts/daily_test_mode.gd")
 const MenuPromptScript := preload("res://scripts/menu_prompt.gd")
+const ArtPromptScript := preload("res://scripts/art_prompt.gd")
 const PublicLinksScript := preload("res://scripts/public_links.gd")
 const SETTINGS_HIT := 72.0
 const SETTINGS_ICON := 40.0
@@ -648,11 +649,11 @@ func _build_settings_button() -> void:
 	button.add_theme_stylebox_override("disabled", empty)
 	var icon := TextureRect.new()
 	icon.name = "SettingsIcon"
-	icon.texture = Sprites.tex("cog_silver")
+	icon.texture = Sprites.tex("settings_gear")
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	icon.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	button.add_child(icon)
 	button.pressed.connect(_open_settings)
 	button.z_index = 40
@@ -700,14 +701,14 @@ func _open_settings() -> void:
 		return
 	if _live_overlay("SettingsOverlay") != null:
 		return
-	var prompt := MenuPromptScript.new()
+	var prompt := ArtPromptScript.new()
 	prompt.name = "SettingsOverlay"
 	prompt.z_index = 80
 	add_child(prompt)
-	prompt.show_message("SETTINGS", [
+	prompt.show_art("settings_panel", [
 		{"label": "ACCOUNT", "call": _open_account_from_settings},
 		{"label": "PRIVACY SETTINGS", "call": _open_privacy_settings},
-	], _close_settings)
+	], _close_settings, ArtPromptScript.SETTINGS_REGIONS)
 
 
 func _close_settings() -> void:
@@ -744,7 +745,7 @@ func _open_privacy_settings() -> void:
 	var settings := _live_overlay("SettingsOverlay")
 	if settings != null:
 		settings.visible = false
-	var prompt := MenuPromptScript.new()
+	var prompt := ArtPromptScript.new()
 	prompt.name = "PrivacySettings"
 	prompt.z_index = 90
 	add_child(prompt)
@@ -753,15 +754,18 @@ func _open_privacy_settings() -> void:
 
 func _fill_privacy_settings() -> void:
 	var prompt := _live_overlay("PrivacySettings")
-	if prompt == null or not prompt.has_method("show_message"):
+	if prompt == null or not prompt.has_method("show_art"):
 		return
 	var actions: Array = []
 	var ads := get_node_or_null("/root/RewardedAds")
-	if ads != null and ads.has_method("privacy_options_required") and bool(ads.privacy_options_required()):
+	var required := ads != null and ads.has_method("privacy_options_required") and bool(ads.privacy_options_required())
+	var texture := "privacy_panel" if required else "privacy_panel_unavailable"
+	var note := "" if required else "CHOICES UNAVAILABLE"
+	if required:
 		actions.append({"label": "PRIVACY CHOICES", "call": _open_privacy_choices})
 	if PublicLinksScript.privacy_url() != "":
 		actions.append({"label": "PRIVACY POLICY", "call": _open_privacy_policy})
-	prompt.call("show_message", "PRIVACY SETTINGS", actions, _close_privacy_settings)
+	prompt.call("show_art", texture, actions, _close_privacy_settings, ArtPromptScript.PRIVACY_REGIONS, note)
 
 
 func _open_privacy_choices() -> void:

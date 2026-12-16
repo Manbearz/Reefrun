@@ -15,6 +15,7 @@ const _UNUSED := {
 	"btn_settings": true,
 	"btn_trophy": true,
 	"chest": true,
+	"cog_silver": true,
 	"coral_cluster": true,
 	"coral_orange": true,
 	"coral_pink": true,
