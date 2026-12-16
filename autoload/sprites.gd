@@ -20,7 +20,6 @@ const _UNUSED := {
 	"coral_orange": true,
 	"coral_pink": true,
 	"coral_purple": true,
-	"crown_bronze": true,
 	"daily_missions_card": true,
 	"dolphin": true,
 	"flag_alert": true,

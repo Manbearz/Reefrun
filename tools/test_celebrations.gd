@@ -45,20 +45,21 @@ class Runner extends Node:
 		var fish := game.get("player") as Node2D
 		if hud == null or fish == null:
 			return "run is missing the fish or the hud"
-		var gold := cel.get_node("GoldBurst") as CPUParticles2D
 		var bubbles := hud.get_node("BubbleBurst") as CPUParticles2D
-		var crown := cel.get_node("RunCrown") as Node2D
 		var pb_banner := hud.get_node("PersonalBestBanner") as Control
 		var last_banner := hud.get_node("LastFishBanner") as Control
-		if gold == null or bubbles == null or crown == null or pb_banner == null or last_banner == null:
+		if cel.get_node_or_null("RunCrown") != null or cel.get_node_or_null("GoldBurst") != null:
+			return "last fish still spawns a crown or gold burst"
+		if bubbles == null or pb_banner == null or last_banner == null:
 			return "celebration nodes were not preloaded"
-		var gold_id := gold.get_instance_id()
+		var crown_err := _check_hud_crown(hud)
+		if crown_err != "":
+			return crown_err
 		var bubble_id := bubbles.get_instance_id()
-		var gold_amount := gold.amount
 		var bubble_amount := bubbles.amount
-		if gold.emitting or bubbles.emitting or not gold.one_shot or not bubbles.one_shot:
+		if not bubbles.one_shot:
 			return "bursts were not armed as reusable one-shots"
-		if crown.get_parent() == fish or gold.get_parent() == fish or bubbles.get_parent() == fish:
+		if bubbles.get_parent() == fish:
 			return "a celebration is parented to the fish"
 		if pb_banner.mouse_filter != Control.MOUSE_FILTER_IGNORE or last_banner.mouse_filter != Control.MOUSE_FILTER_IGNORE:
 			return "announcement blocks input"
@@ -108,14 +109,12 @@ class Runner extends Node:
 			return "changing the saved best during the run moved the captured target"
 		if beat_us > 8000:
 			return "personal best spiked %s us" % beat_us
-		if gold.get_instance_id() != gold_id or bubbles.get_instance_id() != bubble_id:
+		if bubbles.get_instance_id() != bubble_id:
 			return "a burst allocated a new emitter"
-		if gold.amount != gold_amount or bubbles.amount != bubble_amount:
+		if bubbles.amount != bubble_amount:
 			return "a burst changed its particle budget"
 		if not bubbles.emitting or bubbles.z_index >= 0:
 			return "personal best bubbles cover the score"
-		if gold.z_index >= 12:
-			return "gold burst can cover a pipe"
 		var scale_err := _ease_in(cel)
 		if scale_err != "":
 			return scale_err
@@ -172,17 +171,8 @@ class Runner extends Node:
 			return "simultaneous achievements did not both queue"
 		if int(cel.call("visible_banner_count")) != 0:
 			return "announcements showed before they were sequenced"
-		if not crown.visible:
-			cel.call("_process", 1.0 / 120.0)
-		if not crown.visible:
-			return "last fish did not show the crown"
-		if gold.get_instance_id() != gold_id or not gold.emitting:
-			return "last fish did not reuse the gold burst"
-		if gold.global_position.distance_to(fish.global_position) > 2.0:
-			return "gold burst was not around the fish"
-		var crown_err := _check_crown(cel, fish, crown)
-		if crown_err != "":
-			return crown_err
+		if cel.get_node_or_null("GoldBurst") != null:
+			return "last fish spawned a gold burst"
 		var both_us := _usec_call(cel)
 		if both_us > 8000:
 			return "last fish spiked %s us" % both_us
@@ -202,12 +192,12 @@ class Runner extends Node:
 		game.set("score", 0)
 		game.set("swimming", 1)
 		game.call("_note_celebrations")
-		if bool(cel.call("showed_personal_best")) or int(cel.call("queued_announcements")) != 0 or crown.visible:
+		if bool(cel.call("showed_personal_best")) or int(cel.call("queued_announcements")) != 0 or cel.get_node_or_null("RunCrown") != null:
 			return "a dead fish was crowned"
 		fish.set("alive", true)
 		game.set("swimming", 2)
 		game.call("_note_celebrations")
-		if int(cel.call("queued_announcements")) != 0 or crown.visible:
+		if int(cel.call("queued_announcements")) != 0 or cel.get_node_or_null("RunCrown") != null:
 			return "two fish left was treated as last fish"
 		var lone_plays: int = int(sfx.get("last_fish_plays"))
 		game.set("swimming", 1)
@@ -229,7 +219,7 @@ class Runner extends Node:
 		game.set("swimming", 1)
 		fish.set("alive", true)
 		game.call("_note_celebrations")
-		if bool(cel.call("showed_personal_best")) or crown.visible or int(cel.call("queued_announcements")) != 0:
+		if bool(cel.call("showed_personal_best")) or int(cel.call("queued_announcements")) != 0:
 			return "practice run celebrated"
 		session.set("practice_daily", false)
 		if DiveTestMode.arm(1, 1):
@@ -247,7 +237,7 @@ class Runner extends Node:
 		var reset := _swim(game, session, "unlimited", 15, 15, 15)
 		if reset != "":
 			return reset
-		if crown.visible or bool(cel.call("showed_personal_best")) or str(cel.call("active_announcement")) != "":
+		if cel.get_node_or_null("RunCrown") != null or bool(cel.call("showed_personal_best")) or str(cel.call("active_announcement")) != "":
 			return "restart kept a celebration"
 		var score_now := hud.get("score_text") as CanvasItem
 		if score_now == null or score_now.modulate.g < 0.99 or not is_equal_approx(score_now.scale.x, 1.0):
@@ -381,36 +371,52 @@ class Runner extends Node:
 		cel.call("_process", 1.0 / 120.0)
 		return int(Time.get_ticks_usec() - started)
 
-	func _check_crown(cel: Node, fish: Node2D, crown: Node2D) -> String:
-		var sprite: Sprite2D = null
-		for child in fish.get_children():
-			if child is Sprite2D:
-				sprite = child as Sprite2D
-				break
-		if sprite == null or sprite.texture == null or crown.texture == null:
-			return "crown could not measure the fish"
-		var fish_h := float(sprite.texture.get_height()) * absf(sprite.scale.y)
-		var crown_h := float(crown.texture.get_height()) * absf(crown.scale.y)
-		if crown_h < 14.0 or crown_h > 20.0 or absf(crown_h - clampf(fish_h * 0.22, 14.0, 20.0)) > 0.6:
-			return "crown scale %s does not follow the fish %s" % [crown_h, fish_h]
-		var expected := -fish_h * 0.5 - crown_h * 0.35
-		var dy: float = crown.global_position.y - fish.global_position.y
-		if absf(dy - expected) > 1.0:
-			return "crown offset %s wanted %s" % [dy, expected]
-		if dy > -fish_h * 0.5:
-			return "crown overlaps the fish body"
-		fish.position = Vector2(108.0, 240.0)
-		cel.call("_process", 1.0 / 120.0)
-		var first := crown.global_position
-		fish.position = Vector2(112.0, 268.0)
-		cel.call("_process", 1.0 / 60.0)
-		var moved := crown.global_position - first
-		if absf(moved.x - 4.0) > 0.5 or absf(moved.y - 28.0) > 0.5:
-			return "crown lagged the fish %s" % moved
-		if absf(crown.rotation) > 0.001:
-			return "crown copied the fish rotation"
-		if crown.z_index >= 12 or crown.z_as_relative:
-			return "crown can cover a pipe or harpoon"
+	func _check_hud_crown(hud: Node) -> String:
+		var crown := hud.get("crown") as TextureRect
+		if crown == null or crown.texture == null:
+			return "hud crown is missing"
+		var home := crown.position
+		var box := crown.size
+		if box != Vector2(34, 28):
+			return "hud crown size changed"
+		if absf(crown.modulate.a - 1.0) > 0.001:
+			return "hud crown transparency changed"
+		var sprites := hud.get_node("/root/Sprites")
+		var metals: Array[String] = ["bronze", "silver", "gold"]
+		for metal in metals:
+			var resident: Texture2D = sprites.call("peek", "crown_%s" % metal)
+			if resident == null:
+				return "crown %s was not preloaded" % metal
+			var warm := hud.get_node_or_null("CrownWarm%s" % metal.capitalize()) as CanvasItem
+			if warm == null or warm.modulate.a <= 0.0:
+				return "crown %s was not drawn before the run" % metal
+		var counts: Array[int] = [100, 6, 5, 2, 1, 1, 100, 0]
+		var started: Array[bool] = [true, true, true, true, true, true, false, true]
+		var alive: Array[bool] = [true, true, true, true, true, false, true, true]
+		var want: Array[String] = ["bronze", "bronze", "silver", "silver", "gold", "", "", ""]
+		for i in counts.size():
+			hud.call("refresh", counts[i], 0, started[i], alive[i])
+			if crown.position != home or crown.size != box:
+				return "crown metal change moved the hud crown"
+			if absf(crown.modulate.a - 1.0) > 0.001:
+				return "crown metal change changed transparency"
+			if want[i] == "":
+				if crown.visible:
+					return "crown shown for %s fish" % counts[i]
+				continue
+			if not crown.visible:
+				return "crown hidden for %s fish" % counts[i]
+			var path := ""
+			if crown.texture != null:
+				path = crown.texture.resource_path
+			if not path.contains("crown_%s" % want[i]):
+				return "crown for %s fish is %s" % [counts[i], path]
+		hud.call("refresh", 100, 0, true, true)
+		var opened := ""
+		if crown.texture != null:
+			opened = crown.texture.resource_path
+		if not crown.visible or not opened.contains("crown_bronze"):
+			return "a new run did not start on the bronze crown"
 		return ""
 
 	func _ease_in(cel: Node) -> String:

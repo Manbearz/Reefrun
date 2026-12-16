@@ -7,9 +7,7 @@ const BANNER_LAST := "last"
 const BANNER_SEC := 2.0
 const PULSE_SEC := 0.46
 const SCORE_GOLD := Color(1.0, 0.84, 0.38, 1.0)
-# Below the reef art (pipes at 12, harpoons at 22) so a burst or crown
-# cannot cover a hazard. Empty water still shows them.
-const GOLD_AMOUNT := 16
+# The personal-best bubbles stay behind the score digits.
 const BUBBLE_AMOUNT := 12
 
 var _host: Node
@@ -18,10 +16,7 @@ var _hud: CanvasLayer
 var _score: Control
 var _pb_line: Control
 var _last_line: Control
-var _crown: Sprite2D
-var _gold_fx: CPUParticles2D
 var _bubbles: CPUParticles2D
-var _gold_tex: Texture2D
 var _bubble_tex: Texture2D
 var _queue: Array[String] = []
 var _active := ""
@@ -33,6 +28,7 @@ var _prior := 0
 var _pb_done := false
 var _last_done := false
 var _ready_fx := false
+var _draw_warm := false
 
 
 func setup(host: Node) -> void:
@@ -41,27 +37,12 @@ func setup(host: Node) -> void:
 	_hud = host.get("hud") as CanvasLayer
 	if _hud:
 		_score = _hud.get("score_text") as Control
-	_gold_tex = _soft_dot(Color(1.0, 0.8, 0.28))
 	_bubble_tex = _soft_dot(Color(0.62, 0.92, 1.0))
-	_crown = Sprite2D.new()
-	_crown.name = "RunCrown"
-	_crown.centered = true
-	_crown.texture = Sprites.tex("crown_gold")
-	_crown.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	_crown.z_index = 11
-	_crown.z_as_relative = false
-	_crown.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-	_crown.visible = false
-	add_child(_crown)
-	_fit_crown()
-	_gold_fx = _make_burst("GoldBurst", _gold_tex, GOLD_AMOUNT, _gold_ramp(), 14.0, 32.0, 12.0, 4)
-	add_child(_gold_fx)
 	_bubbles = _make_burst("BubbleBurst", _bubble_tex, BUBBLE_AMOUNT, _bubble_ramp(), 8.0, 18.0, 0.0, -1)
 	if _hud:
 		_hud.add_child(_bubbles)
 	else:
 		add_child(_bubbles)
-	_warm_burst(_gold_fx)
 	_warm_burst(_bubbles)
 	if _hud:
 		_pb_line = _make_line("PersonalBestBanner", "NEW PERSONAL BEST!")
@@ -70,6 +51,7 @@ func setup(host: Node) -> void:
 		_hud.add_child(_last_line)
 	_ready_fx = true
 	_reset_fx()
+	_begin_draw_warm()
 
 
 func on_run_started() -> void:
@@ -109,9 +91,6 @@ func observe(score: int, swimming: int, player_alive: bool) -> void:
 	if not _last_done and player_alive and swimming == 1:
 		_last_done = true
 		_enqueue(BANNER_LAST)
-		_place_crown()
-		if _player:
-			_emit(_gold_fx, _player.global_position)
 		_play("play_last_fish")
 
 
@@ -183,8 +162,8 @@ func _process(delta: float) -> void:
 	if not _ready_fx:
 		return
 	var step := maxf(delta, 0.0)
+	_finish_draw_warm()
 	_place_lines()
-	_place_crown()
 	if _active != "":
 		_banner_t += step
 		if _banner_t >= BANNER_SEC:
@@ -210,10 +189,6 @@ func _reset_fx() -> void:
 	_pulse_t = -1.0
 	_gold = false
 	_hide_banners()
-	if _crown:
-		_crown.visible = false
-	if _gold_fx:
-		_gold_fx.emitting = false
 	if _bubbles:
 		_bubbles.emitting = false
 	if _score:
@@ -221,6 +196,8 @@ func _reset_fx() -> void:
 		_score.modulate = Color.WHITE
 		_score.pivot_offset = _score.size * 0.5
 	_place_lines()
+	if _draw_warm:
+		_begin_draw_warm()
 
 
 func _hide_banners() -> void:
@@ -303,22 +280,33 @@ func _tick_pulse(delta: float) -> void:
 	_score.modulate = SCORE_GOLD
 
 
-func _place_crown() -> void:
-	if _crown == null:
+func _begin_draw_warm() -> void:
+	# The lobby frame draws the banners and bursts before a swim can reach
+	# one fish. Activation then only shows work that is already on the GPU.
+	_draw_warm = true
+	for line in [_pb_line, _last_line]:
+		if line == null:
+			continue
+		line.visible = true
+		line.position = Vector2(-800.0, -800.0)
+		line.modulate = Color(Palette.GOLD.r, Palette.GOLD.g, Palette.GOLD.b, 0.04)
+	if _bubbles:
+		_bubbles.position = Vector2(-800.0, -800.0)
+		_bubbles.modulate.a = 0.04
+		_bubbles.restart()
+		_bubbles.emitting = true
+
+
+func _finish_draw_warm() -> void:
+	if not _draw_warm:
 		return
-	var show := (
-		_last_done
-		and _player != null
-		and is_instance_valid(_player)
-		and bool(_player.get("alive"))
-		and _player.visible
-	)
-	_crown.visible = show
-	if not show:
+	_draw_warm = false
+	if _active != "" or not _queue.is_empty():
 		return
-	_fit_crown()
-	_crown.global_position = _player.global_position + _crown_offset()
-	_crown.rotation = 0.0
+	_hide_banners()
+	if _bubbles:
+		_bubbles.emitting = false
+		_bubbles.modulate.a = 1.0
 
 
 func _bubble_at() -> Vector2:
@@ -334,6 +322,7 @@ func _emit(burst: CPUParticles2D, at: Vector2) -> void:
 		burst.position = at
 	else:
 		burst.global_position = at
+	burst.modulate.a = 1.0
 	burst.restart()
 	burst.emitting = true
 
@@ -386,37 +375,6 @@ func _make_burst(node_name: String, tex: Texture2D, amount: int, ramp: Gradient,
 	return burst
 
 
-func _player_sprite() -> Sprite2D:
-	if _player == null:
-		return null
-	for child in _player.get_children():
-		if child is Sprite2D:
-			return child as Sprite2D
-	return null
-
-
-func _fish_height() -> float:
-	var sprite := _player_sprite()
-	if sprite == null or sprite.texture == null:
-		return 72.0
-	return float(sprite.texture.get_height()) * absf(sprite.scale.y)
-
-
-func _fit_crown() -> void:
-	if _crown == null or _crown.texture == null:
-		return
-	var crown_h := clampf(_fish_height() * 0.22, 14.0, 20.0)
-	_crown.scale = Vector2.ONE * (crown_h / maxf(1.0, float(_crown.texture.get_height())))
-
-
-func _crown_offset() -> Vector2:
-	var crown_h := 16.0
-	if _crown != null and _crown.texture != null:
-		crown_h = float(_crown.texture.get_height()) * absf(_crown.scale.y)
-	# Content pixels. Viewport stretch scales this with the fish on every device.
-	return Vector2(0.0, -_fish_height() * 0.5 - crown_h * 0.35)
-
-
 func _warm_burst(burst: CPUParticles2D) -> void:
 	if burst == null:
 		return
@@ -425,13 +383,6 @@ func _warm_burst(burst: CPUParticles2D) -> void:
 	burst.emitting = true
 	burst.emitting = false
 	burst.modulate.a = 1.0
-
-
-func _gold_ramp() -> Gradient:
-	var ramp := Gradient.new()
-	ramp.set_color(0, Color(1.0, 0.86, 0.35, 1.0))
-	ramp.set_color(1, Color(1.0, 0.72, 0.2, 0.0))
-	return ramp
 
 
 func _bubble_ramp() -> Gradient:

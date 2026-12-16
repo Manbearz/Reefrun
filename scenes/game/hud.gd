@@ -17,6 +17,8 @@ const FEED_GLYPH := 14.0
 const FEED_NAME_GLYPH := 21.0
 const FEED_BOX_H := 24.0
 var crown: TextureRect
+var _crown_tex: Dictionary = {}
+var _crown_metal := ""
 var _coin_icon: TextureRect
 var _coin_text: SpriteTextScript
 var _alive := -1
@@ -36,8 +38,9 @@ func _ready() -> void:
 	alive_text = _line("1", 28, Vector2(12, 18), Vector2(280, 36), HORIZONTAL_ALIGNMENT_LEFT)
 	swimming_text = _line("SWIMMING", 12, Vector2(12, 52), Vector2(320, 18), HORIZONTAL_ALIGNMENT_LEFT)
 	score_text = _line("0", 40, Vector2(0, 76), Vector2(RR.VIEW_W, 70), HORIZONTAL_ALIGNMENT_CENTER, true)
+	_preload_crowns()
 	crown = TextureRect.new()
-	crown.texture = Sprites.tex("crown_gold")
+	crown.texture = _crown_tex["bronze"]
 	crown.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	crown.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	crown.position = Vector2(RR.VIEW_W * 0.5 - 17, 48)
@@ -45,6 +48,7 @@ func _ready() -> void:
 	crown.visible = false
 	crown.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(crown)
+	_warm_crowns()
 	_coin_icon = TextureRect.new()
 	_coin_icon.texture = Sprites.tex("coin")
 	_coin_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -159,9 +163,46 @@ func refresh(alive_count: int, score: int, started: bool, player_alive: bool) ->
 	if score != _score:
 		_score = score
 		score_text.set_value(str(score))
-	crown.visible = player_alive and alive_count <= 10 and started
-	if crown.visible:
-		crown.texture = Sprites.tex("crown_gold" if alive_count <= 3 else "crown_silver")
+	var metal := _crown_for(alive_count, started, player_alive)
+	crown.visible = metal != ""
+	if metal != "" and metal != _crown_metal:
+		_crown_metal = metal
+		crown.texture = _crown_tex[metal]
+
+
+func _preload_crowns() -> void:
+	# Resident before the first swim. A later metal change only swaps the texture.
+	for metal in ["bronze", "silver", "gold"]:
+		_crown_tex[metal] = Sprites.tex("crown_%s" % metal)
+
+
+func _warm_crowns() -> void:
+	# Drawn once, off the playfield, so the first swap does not upload a texture.
+	for metal in ["bronze", "silver", "gold"]:
+		var warm := TextureRect.new()
+		warm.name = "CrownWarm%s" % metal.capitalize()
+		warm.texture = _crown_tex[metal]
+		warm.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		warm.stretch_mode = TextureRect.STRETCH_SCALE
+		warm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		warm.position = Vector2(-80, -80)
+		warm.size = Vector2(8, 8)
+		warm.modulate = Color(1, 1, 1, 0.04)
+		add_child(warm)
+
+
+func _crown_for(alive_count: int, started: bool, player_alive: bool) -> String:
+	# A new run opens at 100 swimmers, which is bronze. Gold is only the
+	# local fish still alive on its own.
+	if not started or not player_alive:
+		return ""
+	if alive_count >= 6:
+		return "bronze"
+	if alive_count >= 2:
+		return "silver"
+	if alive_count == 1:
+		return "gold"
+	return ""
 
 
 func set_mission_card(active: bool, reveal_sec := 0.0) -> void:

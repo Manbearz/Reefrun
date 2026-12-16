@@ -1276,7 +1276,7 @@ func _score_pipes() -> void:
 
 
 func _note_celebrations() -> void:
-	# Announcements, the crown, and the bursts are cosmetic. Score and swimming
+	# Announcements and the bursts are cosmetic. Score and swimming
 	# stay on the same path they already used.
 	if _celebrations == null or not started or finished or player == null:
 		return
