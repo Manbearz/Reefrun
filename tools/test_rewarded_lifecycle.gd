@@ -143,7 +143,7 @@ func _prepare(session, amount: int) -> void:
 
 func _skip(game: Node) -> void:
 	for child in game.overlay.get_children():
-		if child is Button and child != game._coin_ad_watch:
+		if child is Button and child != game._coin_ad_watch and str(child.name) != "AdDiagnosticsButton":
 			child.pressed.emit()
 			return
 

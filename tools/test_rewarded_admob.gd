@@ -51,6 +51,7 @@ func _run() -> void:
 	await _test_old_ad_and_timeout(ads)
 	await _test_mobile_guards()
 	_test_platforms()
+	_test_shared_sequences()
 	await _test_ui_notes(ads)
 	await _test_offer_enables_after_load(ads)
 	await _test_unavailable_at_death(ads)
@@ -621,8 +622,8 @@ func _test_att_policy(mobile_source: String) -> void:
 	_check("no_fill_error_is_not_personal", Mobile.describe_load_error(_load_error_stub()).contains("code=1") and Mobile.describe_load_error(_load_error_stub()).contains("kind=no_fill") and not Mobile.describe_load_error(_load_error_stub()).contains("idfa-secret"))
 	_check("ios_error_map", Mobile.load_failure_kind(0, "com.google.admob") == "invalid_request" and Mobile.load_failure_kind(1, "com.google.admob") == "no_fill" and Mobile.load_failure_kind(2, "com.google.admob") == "network" and Mobile.load_failure_kind(3, "com.google.admob") == "server")
 	_check("android_no_fill_is_code_3", Mobile.load_failure_kind(3, "com.google.android.gms.ads") == "no_fill" and Mobile.load_failure_kind(1, "com.google.android.gms.ads") == "invalid_request" and Mobile.load_failure_kind(2, "com.google.android.gms.ads") == "network" and Mobile.load_failure_kind(0, "com.google.android.gms.ads") == "other")
-	_check("missing_domain_is_not_no_fill", Mobile.load_failure_kind(1, "") == "other" and Mobile.load_failure_kind(3, "") == "other" and Mobile.status_text("unavailable", "other", false) == "NO AD AVAILABLE" and Mobile.status_text("unavailable", "no_fill", false) == "NO FILL" and Mobile.status_text("unavailable", "server", false) == "SERVER ERROR")
-	_check("no_fill_note_is_not_loaded", Mobile.status_text("loading", "no_fill", false) == "NO FILL" and Mobile.status_text("loading", "no_fill", true) == "AD LOADING" and Mobile.status_text("ready", "no_fill", false) == "")
+	_check("missing_domain_is_not_no_fill", Mobile.load_failure_kind(1, "") == "other" and Mobile.load_failure_kind(3, "") == "other" and Mobile.status_text("unavailable", "other", false) == "NO AD AVAILABLE" and Mobile.status_text("unavailable", "no_fill", false) == Mobile.NO_FILL_NOTICE and Mobile.status_text("unavailable", "server", false) == "SERVER ERROR")
+	_check("no_fill_note_is_not_loaded", Mobile.status_text("loading", "no_fill", false) == Mobile.NO_FILL_NOTICE and Mobile.status_text("loading", "no_fill", true) == "AD LOADING" and Mobile.status_text("ready", "no_fill", false) == "")
 	var native := {
 		"code": 1,
 		"domain": "com.google.admob",
@@ -643,7 +644,7 @@ func _test_att_policy(mobile_source: String) -> void:
 	var native_text := Mobile.describe_load_error(native)
 	_check("native_error_keeps_public_fields", native_text.contains("code=1") and native_text.contains("domain=com.google.admob") and native_text.contains("kind=no_fill") and native_text.contains("response_id=resp-9") and native_text.contains("cause_code=9") and native_text.contains("cause_domain=underlying.domain") and native_text.contains("source=AdMob Network"), native_text)
 	_check("native_error_hides_identifiers", native_text.contains("[redacted]") and not native_text.contains("12345678-1234-1234-1234-123456789abc") and not native_text.contains("idfa-secret") and not native_text.contains("secret-source"), native_text)
-	_check("backoff_keeps_sdk_no_fill_note", Mobile.classify_offer(true, true, false, true, false, true, false, 1, true, true) == "loading" and Mobile.status_text("loading", "no_fill", false) == "NO FILL")
+	_check("backoff_keeps_sdk_no_fill_note", Mobile.classify_offer(true, true, false, true, false, true, false, 1, true, true) == "loading" and Mobile.status_text("loading", "no_fill", false) == Mobile.NO_FILL_NOTICE)
 	_check("in_flight_request_says_loading", Mobile.classify_offer(true, true, false, true, false, true, true, 1, true, false) == "loading" and Mobile.status_text("loading", "no_fill", true) == "AD LOADING")
 	var noted := Mobile.new()
 	noted._remember_ad_error(native)
@@ -726,6 +727,66 @@ func _test_att_policy(mobile_source: String) -> void:
 	_check("att_answer_precedes_the_rewarded_request", att_hold != -1 and consent_gate != -1 and att_hold < consent_gate)
 
 
+func _test_shared_sequences() -> void:
+	var session = _session()
+	var prior_mode := str(session.match_mode)
+	var backend_src := FileAccess.get_file_as_string("res://autoload/backend.gd")
+	var mobile_src := FileAccess.get_file_as_string("res://scripts/ads/mobile_rewarded_ads.gd")
+	_check("daily_server_does_not_touch_ads", not backend_src.contains("RewardedAds") and not backend_src.contains("MobileAds"))
+	_check("request_log_names_mode_time_and_disposal", mobile_src.contains("rewarded request started. t=") and mobile_src.contains("rewarded nudge skipped") and mobile_src.contains("sdk init skipped") and mobile_src.contains("rewarded ad disposed") and mobile_src.contains("response_id=") and mobile_src.contains("_last_request_unix"))
+	var menu_src := FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
+	var game_src := FileAccess.get_file_as_string("res://scenes/game/game.gd")
+	var panel_src := FileAccess.get_file_as_string("res://scenes/menu/ad_diagnostics_panel.gd")
+	_check("phone_can_open_and_copy_the_report", menu_src.contains("AdDiagnosticsButton") and game_src.contains("AdDiagnosticsButton") and panel_src.contains("clipboard_set") and panel_src.contains("diagnostic_report") and not panel_src.contains("access_token") and not panel_src.contains("player_id"))
+	session.match_mode = "unlimited"
+	var mobile := MobileScript.new()
+	root.add_child(mobile)
+	mobile._runtime_platform = "ios"
+	mobile._ads_request_allowed = true
+	mobile._consent_resolved = true
+	mobile._sdk_started = true
+	mobile._sdk_initialized = true
+	mobile._retry_delay_scale = 0.0
+	_check("fresh_unlimited_has_no_carried_failure", mobile._last_failure_kind == "" and mobile._request_serial == 0 and not mobile.is_available() and not mobile._loading)
+	mobile._load_generation = 1
+	var loaded := RewardedAd.new(11)
+	mobile._on_ad_loaded(loaded, 1)
+	_check("fresh_unlimited_load_is_ready", mobile.is_available() and mobile._ad == loaded and mobile._last_failure_kind == "" and mobile.offer_status_text() == "")
+	session.match_mode = "daily"
+	mobile.nudge_offer_load()
+	_check("daily_reuses_loaded_unlimited_ad", mobile._ad == loaded and mobile._request_serial == 0 and mobile._load_generation == 1 and mobile.is_available())
+	session.match_mode = "unlimited"
+	mobile.nudge_offer_load()
+	_check("unlimited_reuses_loaded_daily_ad", mobile._ad == loaded and not mobile._loading and mobile._request_serial == 0)
+	mobile._ad = null
+	mobile._load_generation = 2
+	mobile._on_ad_failed_to_load(_sdk_error(1, "com.google.admob", "Request Error: No ad to show."), 2)
+	var token := int(mobile._retry_token)
+	var serial := int(mobile._request_serial)
+	session.match_mode = "unlimited"
+	mobile.nudge_offer_load()
+	_check("unlimited_after_daily_nofill_keeps_one_retry", mobile._retry_pending and int(mobile._retry_token) == token and not mobile._loading and int(mobile._request_serial) == serial and mobile._last_failure_kind == "no_fill" and not mobile.is_available())
+	var failed_report := mobile.diagnostic_report()
+	_check("nofill_report_has_sdk_fields", failed_report.contains("error_code=1") and failed_report.contains("error_domain=com.google.admob") and failed_report.contains("error_message=Request Error: No ad to show.") and failed_report.contains("retry_seconds=") and failed_report.contains("mode=unlimited") and failed_report.contains("consent=") and failed_report.contains("sdk=") and not failed_report.contains("offline-test-token") and not failed_report.contains("11111111-1111-4111-8111-111111111111"), failed_report)
+	mobile._cancel_rewarded_retry()
+	mobile._load_generation = 3
+	mobile._on_ad_loaded(RewardedAd.new(12), 3)
+	_check("later_load_clears_stale_nofill", mobile.is_available() and mobile._last_failure_kind == "" and mobile.offer_status_text() == "")
+	var ready_report := mobile.diagnostic_report()
+	_check("load_report_records_success", ready_report.contains("loads=2") and ready_report.contains("readiness=ready") and ready_report.contains("sdk=initialized") and not ready_report.contains("last_load=none") and ready_report.contains("error_code=none") and not ready_report.contains("access_token"), ready_report)
+	mobile._loading = true
+	var blocked := int(mobile._request_serial)
+	mobile._load_rewarded()
+	_check("second_request_stays_blocked", mobile._loading and int(mobile._request_serial) == blocked and mobile._load_generation == 3)
+	mobile._start_sdk()
+	_check("resume_does_not_initialize_sdk_again", mobile._sdk_started and int(mobile._request_serial) == blocked)
+	mobile.free()
+	var restarted := MobileScript.new()
+	_check("restart_drops_nofill_state", restarted._last_failure_kind == "" and restarted._request_serial == 0 and not restarted._sdk_started and not restarted._retry_pending and not restarted.is_available())
+	restarted.free()
+	session.match_mode = prior_mode
+
+
 func _test_ui_notes(ads: Node) -> void:
 	var session = _session()
 	session.coins = 0
@@ -735,7 +796,7 @@ func _test_ui_notes(ads: Node) -> void:
 	_offer(game, 1)
 	var buttons := 0
 	for child in game.overlay.get_children():
-		if child is Button:
+		if child is Button and str(child.name) != "AdDiagnosticsButton":
 			buttons += 1
 	_check("ui_two_choices", buttons == 2 and game.overlay.visible)
 	game._coin_ad_watch.pressed.emit()
@@ -754,14 +815,14 @@ func _test_offer_enables_after_load(ads: Node) -> void:
 	session.add_coins(4)
 	var game := _boot()
 	ads.set_mock_outcome(Mock.Outcome.SUCCESS, false, 0.0)
-	ads.set_mock_offer_state("loading", "NO FILL")
+	ads.set_mock_offer_state("loading", MobileScript.NO_FILL_NOTICE)
 	_offer(game, 4)
-	_check("visible_offer_shows_no_fill", game._coin_offer_open and game._coin_ad_watch.disabled and game._coin_ad_watch.mouse_filter == Control.MOUSE_FILTER_IGNORE and _note(game) == "NO FILL", _note(game))
+	_check("visible_offer_shows_no_fill", game._coin_offer_open and game._coin_ad_watch.disabled and game._coin_ad_watch.mouse_filter == Control.MOUSE_FILTER_IGNORE and _note(game) == MobileScript.NO_FILL_NOTICE.to_upper(), _note(game))
 	var shows_while_blocked := int(ads.mock_show_count())
 	var wallet_while_blocked := int(session.coins)
 	for _press in 5:
 		game._coin_ad_watch.pressed.emit()
-	_check("no_fill_press_does_not_present", int(ads.mock_show_count()) == shows_while_blocked and int(session.coins) == wallet_while_blocked and not game._coin_reward_claimed and game._coin_ad_watch.disabled and _note(game) == "NO FILL", "shows=%d wallet=%d note=%s" % [ads.mock_show_count(), int(session.coins), _note(game)])
+	_check("no_fill_press_does_not_present", int(ads.mock_show_count()) == shows_while_blocked and int(session.coins) == wallet_while_blocked and not game._coin_reward_claimed and game._coin_ad_watch.disabled and _note(game) == MobileScript.NO_FILL_NOTICE.to_upper(), "shows=%d wallet=%d note=%s" % [ads.mock_show_count(), int(session.coins), _note(game)])
 	var card: Node = game.overlay
 	var started := Time.get_ticks_usec()
 	ads.set_mock_offer_state("loading", "AD LOADING")

@@ -29,6 +29,13 @@ var _last_error_domain := ""
 var _last_error_detail := ""
 var _last_failure_kind := ""
 var _load_generation := 0
+var _request_serial := 0
+var _success_count := 0
+var _last_request_unix := 0
+var _last_success_unix := 0
+var _retry_due_unix := 0
+var _last_error_message := ""
+var _last_response_id := ""
 var _sdk_initialized := false
 var _offer_notice := ""
 var _block_reason := ""
@@ -43,6 +50,7 @@ var _presented_ad: RewardedAd
 var _runtime_platform := ""
 var _retry_delay_scale := 1.0
 const _RETRY_DELAYS: Array[float] = [8.0, 16.0, 30.0]
+const NO_FILL_NOTICE := "No ads available right now. Please try again later."
 const IOS_LOAD_ERROR_DOMAIN := "com.google.admob"
 const ANDROID_LOAD_ERROR_DOMAIN := "com.google.android.gms.ads"
 # RewardedItem has no ad id. Each show stamps its own session, and a repeat
@@ -235,7 +243,7 @@ static func status_text(phase: String, failure_kind: String, request_in_flight: 
 		return "AD LOADING"
 	match failure_kind:
 		"no_fill":
-			return "NO FILL"
+			return NO_FILL_NOTICE
 		"network":
 			return "NO NETWORK"
 		"invalid_request":
@@ -503,9 +511,9 @@ func offer_phase() -> String:
 
 
 func offer_status_text() -> String:
-	# "NO FILL" is only the classified SDK result. A request that is still
-	# inside the SDK says "AD LOADING". The backoff between those requests
-	# keeps the SDK result so a no-fill is not relabeled as a local miss.
+	# The no-fill sentence is only the classified SDK result. A request that
+	# is still inside the SDK says "AD LOADING". The backoff between those
+	# requests keeps the SDK result so a no-fill is not relabeled as a local miss.
 	return status_text(offer_phase(), _last_failure_kind, _loading)
 
 
@@ -569,7 +577,11 @@ func set_load_hold(hold: bool) -> void:
 func nudge_offer_load() -> void:
 	# The card is on screen. Start the first request when consent allows it
 	# and nothing is loaded. A no-fill or network backoff keeps its timer.
-	if not _ads_request_allowed or not _native_mobile() or _showing or _loading or _ad != null or _retry_pending:
+	if not _ads_request_allowed or not _native_mobile() or _showing:
+		return
+	if _loading or _ad != null or _retry_pending:
+		var skip := "inflight" if _loading else ("loaded" if _ad != null else "retry")
+		_log("rewarded nudge skipped. reason=%s t=%d mode=%s %s" % [skip, int(Time.get_unix_time_from_system()), _active_mode(), _readiness_label()])
 		return
 	if not _sdk_started or not _sdk_initialized:
 		_start_sdk()
@@ -608,6 +620,7 @@ func _start_sdk() -> void:
 	if not _ads_request_allowed:
 		return
 	if _sdk_started:
+		_log("sdk init skipped. t=%d initialized=%s mode=%s" % [int(Time.get_unix_time_from_system()), _sdk_initialized, _active_mode()])
 		if _sdk_initialized and _ad == null and not _loading and not _showing and not _retry_pending:
 			_load_rewarded()
 		return
@@ -648,7 +661,10 @@ func _load_rewarded() -> void:
 		_load_after_hold = true
 		_note_death("load_deferred")
 		return
-	if not _ads_request_allowed or not _native_mobile() or _loading or _showing or _ad != null:
+	if _loading:
+		_log("rewarded request skipped. reason=inflight t=%d n=%d mode=%s generation=%d" % [int(Time.get_unix_time_from_system()), _request_serial, _active_mode(), _load_generation])
+		return
+	if not _ads_request_allowed or not _native_mobile() or _showing or _ad != null:
 		return
 	if not _sdk_initialized:
 		return
@@ -681,6 +697,9 @@ func _load_rewarded() -> void:
 	_load_generation += 1
 	var generation := _load_generation
 	_loading = true
+	_request_serial += 1
+	_last_request_unix = int(Time.get_unix_time_from_system())
+	_log("rewarded request started. t=%d n=%d mode=%s generation=%d inflight=1" % [_last_request_unix, _request_serial, _active_mode(), generation])
 	_log_rewarded_selection("rewarded request started")
 	_mark_timing("ad_request_started")
 	_note_offer_phase()
@@ -716,8 +735,13 @@ func _on_ad_loaded(ad: RewardedAd, generation: int = -1) -> void:
 	_last_error_domain = ""
 	_last_error_detail = ""
 	_last_failure_kind = ""
+	_last_error_message = ""
+	_success_count += 1
+	_last_success_unix = int(Time.get_unix_time_from_system())
+	_retry_due_unix = 0
 	_cancel_rewarded_retry()
 	if _ad != null and _ad != ad:
+		_log("rewarded ad disposed. t=%d mode=%s reason=replaced n=%d" % [int(Time.get_unix_time_from_system()), _active_mode(), _request_serial])
 		_ad.destroy()
 	_ad = ad
 	_fullscreen = FullScreenContentCallback.new()
@@ -734,8 +758,10 @@ func _on_ad_loaded(ad: RewardedAd, generation: int = -1) -> void:
 	_ad.full_screen_content_callback = _fullscreen
 	var loaded_info := ""
 	if ad != null and ad.has_method("get_response_info"):
-		loaded_info = describe_response_info(ad.get_response_info())
-	_log("rewarded ad loaded. %s" % loaded_info)
+		var info = ad.get_response_info()
+		_remember_response_id(info)
+		loaded_info = describe_response_info(info)
+	_log("rewarded ad loaded. t=%d n=%d mode=%s %s" % [int(Time.get_unix_time_from_system()), _request_serial, _active_mode(), loaded_info])
 	_mark_timing("ad_load_callback")
 	_note_death("ad_loaded")
 	if _load_hold:
@@ -751,7 +777,7 @@ func _on_ad_failed_to_load(error, generation: int = -1) -> void:
 	_loading = false
 	_load_failures += 1
 	_remember_ad_error(error)
-	_log("rewarded load failed. stage=load sdk_initialized=%s %s %s" % [_sdk_initialized, describe_load_error(error), _readiness_label()])
+	_log("rewarded load failed. t=%d n=%d mode=%s stage=load sdk_initialized=%s %s %s" % [int(Time.get_unix_time_from_system()), _request_serial, _active_mode(), _sdk_initialized, describe_load_error(error), _readiness_label()])
 	_mark_timing("ad_load_callback")
 	_note_death("ad_failed")
 	_schedule_rewarded_retry()
@@ -771,12 +797,15 @@ func _remember_ad_error(error) -> void:
 	_last_error_code = code
 	_last_error_domain = domain
 	_last_failure_kind = load_failure_kind(code, domain)
+	_last_error_message = _text_field(error, "message") if error != null else ""
+	_remember_response_id(_field(error, "response_info") if error != null else null)
 	_last_error_detail = describe_load_error(error)
 
 
 func _cancel_rewarded_retry() -> void:
 	_retry_token += 1
 	_retry_pending = false
+	_retry_due_unix = 0
 
 
 func _schedule_rewarded_retry() -> void:
@@ -787,7 +816,9 @@ func _schedule_rewarded_retry() -> void:
 	_retry_token += 1
 	var token := _retry_token
 	var delay := retry_delay_for_failure(_load_failures) * maxf(_retry_delay_scale, 0.0)
-	_log("retrying rewarded load in %.0fs. failures=%d kind=%s" % [delay, _load_failures, _last_failure_kind])
+	var now := int(Time.get_unix_time_from_system())
+	_retry_due_unix = now + int(ceil(delay))
+	_log("retrying rewarded load in %.0fs. t=%d failures=%d kind=%s token=%d mode=%s" % [delay, now, _load_failures, _last_failure_kind, token, _active_mode()])
 	get_tree().create_timer(delay).timeout.connect(func() -> void:
 		if not is_instance_valid(self) or not is_inside_tree() or token != _retry_token:
 			return
@@ -846,6 +877,8 @@ func release_reward_session(session_id: int) -> void:
 
 
 func _release_ad() -> void:
+	if _ad != null or _presented_ad != null:
+		_log("rewarded ad disposed. t=%d mode=%s reason=release had_loaded=%s had_presented=%s n=%d" % [int(Time.get_unix_time_from_system()), _active_mode(), _ad != null, _presented_ad != null, _request_serial])
 	_showing = false
 	if _presented_ad != null and _presented_ad != _ad:
 		_presented_ad.destroy()
@@ -862,6 +895,63 @@ func _consent_label() -> String:
 		return "plugin_missing allowed=%s" % _ads_request_allowed
 	var status := int(UserMessagingPlatform.consent_information.get_consent_status())
 	return "%s allowed=%s" % [ump_status_name(status), _ads_request_allowed]
+
+
+func diagnostic_report() -> String:
+	# Placement and consent state only. No player id, auth token, or advertising id.
+	var now := int(Time.get_unix_time_from_system())
+	var countdown := 0
+	if _retry_pending and _retry_due_unix > now:
+		countdown = _retry_due_unix - now
+	var consent := "plugin_missing"
+	if Engine.has_singleton("PoingGodotAdMobConsentInformation"):
+		consent = ump_status_name(int(UserMessagingPlatform.consent_information.get_consent_status()))
+	var sdk := "initialized" if _sdk_initialized else ("started" if _sdk_started else "not_started")
+	var code := "none" if _last_error_code < 0 else str(_last_error_code)
+	var domain := "none" if _last_error_domain.is_empty() else _last_error_domain
+	var message := "none" if _last_error_message.is_empty() else _redact(_last_error_message)
+	var response_id := "none" if _last_response_id.is_empty() else _last_response_id
+	return "\n".join(PackedStringArray([
+		"ReefRun ad diagnostics",
+		"mode=%s" % _active_mode(),
+		"readiness=%s" % offer_phase(),
+		"sdk=%s" % sdk,
+		"consent=%s" % consent,
+		"can_request=%s" % _ads_request_allowed,
+		"requests=%d" % _request_serial,
+		"loads=%d" % _success_count,
+		"last_request=%s" % _unix_label(_last_request_unix),
+		"last_load=%s" % _unix_label(_last_success_unix),
+		"retry_seconds=%d" % countdown,
+		"error_code=%s" % code,
+		"error_domain=%s" % domain,
+		"error_message=%s" % message,
+		"response_id=%s" % response_id,
+	]))
+
+
+func _remember_response_id(info) -> void:
+	var found := _text_field(info, "response_id") if info != null else ""
+	if not found.is_empty():
+		_last_response_id = found
+
+
+func _unix_label(stamp: int) -> String:
+	if stamp <= 0:
+		return "none"
+	return str(stamp)
+
+
+func _active_mode() -> String:
+	if not is_inside_tree():
+		return "none"
+	var session := get_node_or_null("/root/GameSession")
+	if session == null:
+		return "none"
+	var mode := str(session.get("match_mode")).strip_edges()
+	if mode.is_empty():
+		return "menu"
+	return mode
 
 
 func _readiness_label() -> String:

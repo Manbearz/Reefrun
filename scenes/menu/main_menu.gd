@@ -734,6 +734,18 @@ func _open_settings() -> void:
 		{"label": "ACCOUNT", "call": _open_account_from_settings},
 		{"label": "PRIVACY SETTINGS", "call": _open_privacy_settings},
 	], _close_settings, ArtPromptScript.SETTINGS_REGIONS)
+	var diagnostics := Button.new()
+	diagnostics.name = "AdDiagnosticsButton"
+	diagnostics.text = "AD DIAGNOSTICS"
+	diagnostics.focus_mode = Control.FOCUS_NONE
+	var screen := RR.screen_size()
+	var insets := RR.display_insets(screen)
+	diagnostics.position = Vector2(insets.x + 24.0, screen.y - insets.w - 64.0)
+	diagnostics.size = Vector2(220.0, 44.0)
+	diagnostics.pressed.connect(func() -> void:
+		preload("res://scenes/menu/ad_diagnostics_panel.gd").open_on(self)
+	)
+	prompt.add_child(diagnostics)
 
 
 func _close_settings() -> void:

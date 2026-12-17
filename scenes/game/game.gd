@@ -1743,6 +1743,16 @@ func _ensure_coin_shell() -> void:
 			if shown != null:
 				shown.texture = Sprites.tex("coin_ad_overlay")
 		, CONNECT_ONE_SHOT)
+	var diagnostics := Button.new()
+	diagnostics.name = "AdDiagnosticsButton"
+	diagnostics.text = "AD DIAGNOSTICS"
+	diagnostics.focus_mode = Control.FOCUS_NONE
+	diagnostics.position = Vector2(24.0, 16.0)
+	diagnostics.size = Vector2(220.0, 44.0)
+	diagnostics.pressed.connect(func() -> void:
+		preload("res://scenes/menu/ad_diagnostics_panel.gd").open_on(shell)
+	)
+	shell.add_child(diagnostics)
 	shell.add_child(_coin_ad_hotspot(card_pos, scale, Rect2(400, 720, 360, 220), _skip_coin_ad, tex))
 	_coin_ad_watch = _coin_ad_hotspot(card_pos, scale, Rect2(780, 720, 420, 220), _watch_coin_ad, tex)
 	shell.add_child(_coin_ad_watch)
@@ -1994,7 +2004,8 @@ func _on_reward_availability_changed() -> void:
 
 func _set_coin_ad_note(message: String) -> void:
 	if _coin_ad_note:
-		_coin_ad_note.set_value(message)
+		var height := _coin_ad_note.configure_block(message, 14.0, RR.VIEW_W - 48.0)
+		_coin_ad_note.position = Vector2(24.0, RR.VIEW_H - 16.0 - height)
 	elif hud and not message.is_empty():
 		hud.show_feed(message)
 
@@ -3010,6 +3021,16 @@ func _build_pause() -> void:
 	pause_layer.add_child(_pause_leave)
 	_privacy_button = _make_privacy_button()
 	pause_layer.add_child(_privacy_button)
+	var diagnostics := Button.new()
+	diagnostics.name = "AdDiagnosticsButton"
+	diagnostics.text = "AD DIAGNOSTICS"
+	diagnostics.focus_mode = Control.FOCUS_NONE
+	diagnostics.position = Vector2(24.0, RR.VIEW_H - 64.0)
+	diagnostics.size = Vector2(220.0, 44.0)
+	diagnostics.pressed.connect(func() -> void:
+		preload("res://scenes/menu/ad_diagnostics_panel.gd").open_on(pause_layer)
+	)
+	pause_layer.add_child(diagnostics)
 	var ads := get_node_or_null("/root/RewardedAds")
 	if ads and ads.has_signal("privacy_options_changed") and not ads.privacy_options_changed.is_connected(_sync_privacy_button):
 		ads.privacy_options_changed.connect(_sync_privacy_button)
@@ -3029,6 +3050,10 @@ func _layout_pause_controls(board_open: bool) -> void:
 		_pause_title.visible = not board_open
 		_pause_title.position = Vector2(0, screen.y * 0.30)
 	_place_speed_log_button(pause_layer)
+	var diagnostics := pause_layer.get_node_or_null("AdDiagnosticsButton") as Button
+	if diagnostics != null:
+		var insets := RR.display_insets(screen)
+		diagnostics.position = Vector2(insets.x + 16.0, screen.y - insets.w - 56.0)
 	if not board_open:
 		_pause_resume.position = Vector2(screen.x * 0.5 - 33, RR.VIEW_H * 0.42)
 		_pause_leave.position = Vector2(screen.x * 0.5 - 24, RR.VIEW_H * 0.56)

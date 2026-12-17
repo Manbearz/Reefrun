@@ -35,6 +35,27 @@ func is_show_active() -> bool:
 	return show_active
 
 
+func diagnostic_report() -> String:
+	return "\n".join(PackedStringArray([
+		"ReefRun ad diagnostics",
+		"provider=editor_mock",
+		"mode=none",
+		"readiness=%s" % offer_phase(),
+		"sdk=not_started",
+		"consent=editor",
+		"can_request=false",
+		"requests=0",
+		"loads=0",
+		"last_request=none",
+		"last_load=none",
+		"retry_seconds=0",
+		"error_code=none",
+		"error_domain=none",
+		"error_message=none",
+		"response_id=none",
+	]))
+
+
 func offer_phase() -> String:
 	if not _forced_phase.is_empty():
 		return _forced_phase

@@ -67,6 +67,12 @@ func offer_failure_code() -> String:
 	return ""
 
 
+func diagnostic_report() -> String:
+	if _provider != null and _provider.has_method("diagnostic_report"):
+		return str(_provider.diagnostic_report())
+	return "ReefRun ad diagnostics\nprovider=missing"
+
+
 func offer_status_text() -> String:
 	if _provider != null and _provider.has_method("offer_status_text"):
 		return str(_provider.offer_status_text())
