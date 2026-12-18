@@ -124,6 +124,7 @@ var _ghost_match
 var _coins: Array[Sprite2D] = []
 var _coin_pool: Array[Sprite2D] = []
 var _run_coins := 0
+var _standing_paid := false
 var _mission_run_id := ""
 var _mission_seconds := 0.0
 var _mission_track := false
@@ -768,6 +769,7 @@ func _begin_run() -> void:
 	_wipe_new_best = false
 	if _celebrations:
 		_celebrations.on_run_started()
+	_standing_paid = false
 	started = true
 	# Locked for this swim. A later mode change cannot turn a Daily Challenge
 	# into mission progress, or an Unlimited swim into a Daily Challenge attempt.
@@ -1341,6 +1343,22 @@ func _on_ghost_died(ghost: ReefFish) -> void:
 	hud.show_elimination(ghost.display_name)
 
 
+func _grant_standing_bonus(remaining: int) -> void:
+	# remaining is the field after this fish is gone. Pay once, with the
+	# coins already picked up, so a doubled ad includes the same bonus.
+	if _standing_paid:
+		return
+	_standing_paid = true
+	if GameSession.practice_daily or DiveTestMode.engaged() or hud == null:
+		return
+	var bonus := int(hud.standing_bonus(remaining + 1))
+	if bonus <= 0:
+		return
+	_run_coins += bonus
+	GameSession.add_coins(bonus)
+	hud.set_coins(_run_coins)
+
+
 func _note_personal_best() -> void:
 	# Practice runs never record. Compare before record_run stores the new best.
 	if GameSession.practice_daily or DiveTestMode.engaged():
@@ -1380,6 +1398,7 @@ func _on_player_died() -> void:
 	var rank := _final_rank
 	var remaining := _final_remaining
 	_note_personal_best()
+	_grant_standing_bonus(remaining)
 	# Disk, mission refresh, and the next ad request stay out of the tumble.
 	# The card still appears after DEATH_CARD_DELAY. The save runs once the
 	# card has been drawn, so quitting on the menu button cannot skip it.

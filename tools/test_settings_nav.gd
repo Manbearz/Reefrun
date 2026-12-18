@@ -86,8 +86,8 @@ func _cog(menu) -> bool:
 		corner.a < 0.05
 		and icon.size.x + 8.0 < button.size.x
 		and icon.size.y + 8.0 < button.size.y
-		and is_equal_approx(icon.size.x, 52.0)
-		and is_equal_approx(icon.size.y, 52.0)
+		and is_equal_approx(icon.size.x, 64.0)
+		and is_equal_approx(icon.size.y, 64.0)
 		and is_equal_approx(button.size.x, 93.6)
 		and is_equal_approx(button.size.y, 93.6)
 		and is_equal_approx(center.x, 48.0)
