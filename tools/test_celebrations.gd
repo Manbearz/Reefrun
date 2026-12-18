@@ -55,6 +55,9 @@ class Runner extends Node:
 		var crown_err := _check_hud_crown(hud)
 		if crown_err != "":
 			return crown_err
+		var pay_err := _check_standing_pay(game, session)
+		if pay_err != "":
+			return pay_err
 		var bubble_id := bubbles.get_instance_id()
 		var bubble_amount := bubbles.amount
 		if not bubbles.one_shot:
@@ -371,6 +374,35 @@ class Runner extends Node:
 		cel.call("_process", 1.0 / 120.0)
 		return int(Time.get_ticks_usec() - started)
 
+	func _check_standing_pay(game: Node, session: Node) -> String:
+		session.set("practice_daily", false)
+		var before := int(session.get("coins"))
+		game.set("_run_coins", 2)
+		game.set("_standing_paid", false)
+		game.call("_grant_standing_bonus", 99)
+		if int(session.get("coins")) != before or int(game.get("_run_coins")) != 2:
+			return "bronze standing paid coins"
+		game.set("_standing_paid", false)
+		game.call("_grant_standing_bonus", 3)
+		if int(session.get("coins")) != before + 5 or int(game.get("_run_coins")) != 7:
+			return "silver standing did not pay 5"
+		game.set("_standing_paid", false)
+		game.call("_grant_standing_bonus", 0)
+		if int(session.get("coins")) != before + 15 or int(game.get("_run_coins")) != 17:
+			return "gold standing did not pay 10"
+		game.call("_grant_standing_bonus", 0)
+		if int(session.get("coins")) != before + 15 or int(game.get("_run_coins")) != 17:
+			return "standing bonus paid twice"
+		session.set("practice_daily", true)
+		game.set("_standing_paid", false)
+		game.call("_grant_standing_bonus", 0)
+		if int(session.get("coins")) != before + 15:
+			return "practice run paid a standing bonus"
+		session.set("practice_daily", false)
+		game.set("_run_coins", 0)
+		game.set("_standing_paid", false)
+		return ""
+
 	func _check_hud_crown(hud: Node) -> String:
 		var crown := hud.get("crown") as TextureRect
 		if crown == null or crown.texture == null:
@@ -394,10 +426,13 @@ class Runner extends Node:
 		var started: Array[bool] = [true, true, true, true, true, true, false, true]
 		var alive: Array[bool] = [true, true, true, true, true, false, true, true]
 		var want: Array[String] = ["bronze", "bronze", "silver", "silver", "gold", "", "", ""]
+		var pay: Array[int] = [0, 0, 5, 5, 10, 10, 0, 0]
 		for i in counts.size():
 			hud.call("refresh", counts[i], 0, started[i], alive[i])
 			if crown.position != home or crown.size != box:
 				return "crown metal change moved the hud crown"
+			if int(hud.call("standing_bonus", counts[i])) != pay[i]:
+				return "standing bonus for %s fish is not %s" % [counts[i], pay[i]]
 			if absf(crown.modulate.a - 1.0) > 0.001:
 				return "crown metal change changed transparency"
 			if want[i] == "":

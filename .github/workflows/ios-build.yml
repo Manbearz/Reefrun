@@ -32,9 +32,9 @@ jobs:
   ipa:
     name: Export and sign IPA
     # Godot 4.7.2's iOS template references iOS 26 Metal and Core Animation
-    # symbols. macos-15 defaults to Xcode 16.4, whose iOS 18.5 SDK does not
-    # contain them. macos-26 provides Xcode 26.
-    runs-on: macos-26
+    # symbols, which the iOS 27 SDK still exports. The macos-26 image stops at
+    # Xcode 26.6. xcode-27 is the image that installs stable Xcode 27.2.
+    runs-on: xcode-27
     timeout-minutes: 120
     env:
       GODOT_VERSION: 4.7.2-stable
@@ -51,7 +51,7 @@ jobs:
       - name: Check out the project
         uses: actions/checkout@v4
 
-      # macos-26's python3 is Homebrew-managed. pip refuses to install into it
+      # The runner's python3 is Homebrew-managed. pip refuses to install into it
       # (PEP 668). This interpreter is independent of that system Python, and
       # setup-python puts it first on PATH for every later step.
       - name: Set up Python
@@ -128,7 +128,7 @@ jobs:
       - name: Require published privacy and support links for production
         run: python3 tools/check_public_links.py --mode "${AD_MODE:-production}"
 
-      - name: Select an Xcode with the iOS 26 Metal symbols
+      - name: Select stable Xcode 27.2 and the iOS 27.2 SDK
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -146,7 +146,14 @@ jobs:
               ),
               "Metal": ("MTLTensorDomain",),
           }
-          apps = sorted(pathlib.Path("/Applications").glob("Xcode*.app"))
+          apps = []
+          seen = set()
+          for app in sorted(pathlib.Path("/Applications").glob("Xcode*.app")):
+              resolved = app.resolve()
+              if resolved in seen or not resolved.is_dir():
+                  continue
+              seen.add(resolved)
+              apps.append(resolved)
           if not apps:
               print("No Xcode is installed on this runner.")
               sys.exit(1)
@@ -167,6 +174,15 @@ jobs:
                   check=False,
               )
               return result.returncode, (result.stdout or "") + (result.stderr or "")
+
+          required_xcode = (27, 2)
+          required_sdk = (27, 2)
+
+          def is_prerelease(app, version):
+              blob = f"{app.name} {version}".lower().replace("_", " ").replace("-", " ")
+              if "beta" in blob or "release candidate" in blob:
+                  return True
+              return " rc" in f" {blob} " or blob.endswith(" rc")
 
           candidates = []
           print("Installed Xcode applications:")
@@ -190,22 +206,22 @@ jobs:
                           if path.is_file() and path.suffix in {".tbd", ".yaml", ".dylib"}:
                               blob += path.read_text(errors="ignore")
                   missing.extend(name for name in names if name not in blob)
-              print(f"  {app}  Xcode {version}  iPhoneOS {sdk}  missing={missing or 'none'}")
-              if code == 0 and not missing and version_key(version) >= (26,):
-                  candidates.append((version_key(sdk), version_key(version), app, developer, version, sdk))
+              prerelease = is_prerelease(app, version)
+              print(f"  {app}  Xcode {version}  iPhoneOS {sdk}  prerelease={prerelease}  missing={missing or 'none'}")
+              exact = code == 0 and not missing and not prerelease and version_key(version) == required_xcode and version_key(sdk) == required_sdk
+              if exact:
+                  candidates.append((app, developer, version, sdk))
 
-          if not candidates:
+          if len(candidates) != 1:
               print("")
-              print("No installed Xcode SDK exports the symbols required by Godot 4.7.2.")
-              print("Those symbols first shipped in the iOS 26 SDK (Xcode 26 or newer).")
-              print("Xcode 16.4 and its iOS 18.5 SDK cannot link libgodot.a.")
-              print("Use a GitHub macos-26 runner, where Xcode 26 is installed.")
-              print("A local Mac needs Xcode 26 or newer as well.")
+              print("ReefRun must archive with stable Xcode 27.2 and the iOS 27.2 SDK.")
+              print("Release candidates, betas, and every other installed Xcode are refused.")
+              print(f"Exact matches found: {len(candidates)}.")
+              print("The xcode-27 runner installs Xcode 27.2 at /Applications/Xcode_27.2.app.")
               print("Stubbing the symbols would not produce a valid TestFlight binary.")
               sys.exit(1)
 
-          candidates.sort()
-          _sdk_key, _version_key, app, developer, version, sdk = candidates[-1]
+          app, developer, version, sdk = candidates[0]
           env_path = pathlib.Path(os.environ["GITHUB_ENV"])
           with env_path.open("a", encoding="utf-8") as handle:
               handle.write(f"XCODE_APP={app}\n")
@@ -219,7 +235,18 @@ jobs:
           XCODE_APP="$(cat "$RUNNER_TEMP/selected-xcode.txt")"
           sudo xcode-select -s "$XCODE_APP"
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          SELECTED_SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "Active iPhoneOS SDK ${SELECTED_SDK}"
+          case "${XCODE_APP}" in
+            *[Bb]eta*|*[Rr]elease_[Cc]andidate*|*[Rr]elease\ [Cc]andidate*)
+              echo "Refusing prerelease Xcode at ${XCODE_APP}."
+              exit 1
+              ;;
+          esac
+          if [ "$(xcodebuild -version | awk 'NR==1 { print $2 }')" != "27.2" ] || [ "${SELECTED_SDK}" != "27.2" ]; then
+            echo "Refusing to continue. Required Xcode 27.2 and iOS SDK 27.2."
+            exit 1
+          fi
 
       - name: Reject developer-only release settings
         run: |
@@ -849,6 +876,10 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-path
+          if [ "${SELECTED_XCODE_VERSION}" != "27.2" ] || [ "${SELECTED_IPHONEOS_SDK}" != "27.2" ]; then
+            echo "Refusing to archive. Required Xcode 27.2 and iOS SDK 27.2, found Xcode ${SELECTED_XCODE_VERSION} and SDK ${SELECTED_IPHONEOS_SDK}."
+            exit 1
+          fi
           echo "Godot editor: ${GODOT_EDITOR_VERSION}"
           echo "iOS export templates: ${GODOT_TEMPLATE_VERSION}"
           case "${GODOT_EDITOR_VERSION}" in
@@ -958,6 +989,8 @@ jobs:
               skan = data.get("SKAdNetworkItems", [])
               if not isinstance(skan, list) or len(skan) < 1:
                   problems.append(f"{plist_path.name} is missing SKAdNetworkItems.")
+              if "UIApplicationSceneManifest" not in data:
+                  problems.append(f"{plist_path.name} is missing UIApplicationSceneManifest.")
           package = pathlib.Path("build/admob_spm/Package.swift")
           package_text = package.read_text(encoding="utf-8") if package.is_file() else ""
           has_sdk = (
@@ -969,6 +1002,17 @@ jobs:
               problems.append("The Xcode project does not reference the Google Mobile Ads SDK.")
           if "poing-godot-admob-ads" not in pbx:
               problems.append("The Xcode project does not include the Poing AdMob native library.")
+          if "SharePlugin" not in pbx:
+              problems.append("The Xcode project does not include SharePlugin.")
+          targets = [value.strip().strip('"') for value in re.findall(r"IPHONEOS_DEPLOYMENT_TARGET = ([^;]+);", pbx)]
+          if not targets or any(value != "15.0" for value in targets):
+              problems.append(f"IPHONEOS_DEPLOYMENT_TARGET must stay 15.0, found {targets or 'none'}.")
+          if "13.13.0" not in package_text and "13.13.0" not in pbx:
+              problems.append("Google Mobile Ads is not pinned to stable 13.13.0.")
+          if "3.1.0" not in package_text and "3.1.0" not in pbx:
+              problems.append("Google User Messaging Platform is not pinned to 3.1.0.")
+          if "GoogleUserMessagingPlatform" not in package_text and "GoogleUserMessagingPlatform" not in pbx:
+              problems.append("The Xcode project does not reference Google User Messaging Platform.")
           build_root = pathlib.Path("build")
           if any(path.is_dir() and path.name == "node_modules" for path in build_root.rglob("*")):
               problems.append("The exported iOS project contains a node_modules directory.")
@@ -1118,6 +1162,11 @@ jobs:
           echo "CFBundleIdentifier=${BUILT_ID}"
           echo "CFBundleShortVersionString=${BUILT_SHORT}"
           echo "CFBundleVersion=${BUILT_VERSION}"
+          EXECUTABLE="${APP}/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
+          BUILD_INFO="$(vtool -show-build "$EXECUTABLE")"
+          echo "${BUILD_INFO}"
+          printf '%s\n' "${BUILD_INFO}" | grep -q "sdk 27.2" || { echo "Finished executable was not built with the iOS 27.2 SDK."; exit 1; }
+          printf '%s\n' "${BUILD_INFO}" | grep -q "minos 15.0" || { echo "Finished executable does not keep the iOS 15.0 deployment target."; exit 1; }
           if [ "$BUILT_ID" != "com.lunarentertainment.reefrun" ] || [ "$BUILT_SHORT" != "$IOS_MARKETING_VERSION" ] || [ "$BUILT_VERSION" != "$IOS_BUILD_NUMBER" ] || [ "$BUILT_VERSION" -le "$LAST_UPLOADED_IOS_BUILD" ]; then
             echo "Refusing to upload. Expected com.lunarentertainment.reefrun, marketing version ${IOS_MARKETING_VERSION}, and CFBundleVersion ${IOS_BUILD_NUMBER}, which must be higher than ${LAST_UPLOADED_IOS_BUILD}."
             exit 1
@@ -1166,6 +1215,23 @@ jobs:
               )
               if not has_sdk:
                   problems.append("Finished IPA executable does not contain the Google Mobile Ads SDK.")
+              bundle_names = "\n".join(str(path.relative_to(bundle)) for path in bundle.rglob("*"))
+              # UMP is embedded as its own framework. The product name is
+              # UserMessagingPlatform, and a stripped main executable does not
+              # keep that string.
+              if "UserMessagingPlatform.framework" not in bundle_names and b"UserMessagingPlatform" not in executable_bytes:
+                  problems.append("Finished IPA does not contain the User Messaging Platform framework.")
+              # The Poing plugin is a static library. App Store stripping
+              # removes its C symbol names, but ClassDB keeps the class name.
+              if b"PoingGodotAdMob" not in executable_bytes and b"poing_godot_admob" not in executable_bytes:
+                  problems.append("Finished IPA executable does not contain the Poing AdMob plugin.")
+              if b"SharePlugin" not in executable_bytes and b"share_plugin_init" not in executable_bytes:
+                  problems.append("Finished IPA executable does not contain SharePlugin.")
+              minimum = str(info.get("MinimumOSVersion", ""))
+              if minimum and minimum != "15.0":
+                  problems.append(f"Finished IPA MinimumOSVersion is {minimum}, expected 15.0.")
+              if "UIApplicationSceneManifest" not in info:
+                  problems.append("Finished IPA is missing UIApplicationSceneManifest.")
               if any(path.name == "node_modules" for path in bundle.rglob("*")):
                   problems.append("Finished IPA contains node_modules.")
               if list(bundle.rglob("test_*.gd")):

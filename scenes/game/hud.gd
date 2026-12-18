@@ -191,6 +191,16 @@ func _warm_crowns() -> void:
 		add_child(warm)
 
 
+func standing_bonus(alive_count: int) -> int:
+	# The count still includes this fish. Bronze pays nothing.
+	var metal := _crown_for(alive_count, true, true)
+	if metal == "gold":
+		return 10
+	if metal == "silver":
+		return 5
+	return 0
+
+
 func _crown_for(alive_count: int, started: bool, player_alive: bool) -> String:
 	# A new run opens at 100 swimmers, which is bronze. Gold is only the
 	# local fish still alive on its own.

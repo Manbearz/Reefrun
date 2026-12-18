@@ -8,8 +8,8 @@ const MenuPromptScript := preload("res://scripts/menu_prompt.gd")
 const ArtPromptScript := preload("res://scripts/art_prompt.gd")
 const PublicLinksScript := preload("res://scripts/public_links.gd")
 # The gear stays centered where the original 40px icon sat inside a 72px target.
-# Both grow by 30%. Sizes are content-viewport pixels, so desktop, web, and phones share one scale.
-const SETTINGS_ICON := 52.0
+# The drawn icon is 64px. The hit target stays put so the corner does not move.
+const SETTINGS_ICON := 64.0
 const SETTINGS_HIT := 93.6
 const SETTINGS_CENTER := 48.0
 const SETTINGS_OUTLINE := 4.0
