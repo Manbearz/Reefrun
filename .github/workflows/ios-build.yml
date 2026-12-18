@@ -1215,9 +1215,15 @@ jobs:
               )
               if not has_sdk:
                   problems.append("Finished IPA executable does not contain the Google Mobile Ads SDK.")
-              if b"GoogleUserMessagingPlatform" not in executable_bytes:
-                  problems.append("Finished IPA executable does not contain Google User Messaging Platform.")
-              if b"poing_godot_admob" not in executable_bytes:
+              bundle_names = "\n".join(str(path.relative_to(bundle)) for path in bundle.rglob("*"))
+              # UMP is embedded as its own framework. The product name is
+              # UserMessagingPlatform, and a stripped main executable does not
+              # keep that string.
+              if "UserMessagingPlatform.framework" not in bundle_names and b"UserMessagingPlatform" not in executable_bytes:
+                  problems.append("Finished IPA does not contain the User Messaging Platform framework.")
+              # The Poing plugin is a static library. App Store stripping
+              # removes its C symbol names, but ClassDB keeps the class name.
+              if b"PoingGodotAdMob" not in executable_bytes and b"poing_godot_admob" not in executable_bytes:
                   problems.append("Finished IPA executable does not contain the Poing AdMob plugin.")
               if b"SharePlugin" not in executable_bytes and b"share_plugin_init" not in executable_bytes:
                   problems.append("Finished IPA executable does not contain SharePlugin.")
