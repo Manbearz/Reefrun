@@ -1762,16 +1762,17 @@ func _ensure_coin_shell() -> void:
 			if shown != null:
 				shown.texture = Sprites.tex("coin_ad_overlay")
 		, CONNECT_ONE_SHOT)
-	var diagnostics := Button.new()
-	diagnostics.name = "AdDiagnosticsButton"
-	diagnostics.text = "AD DIAGNOSTICS"
-	diagnostics.focus_mode = Control.FOCUS_NONE
-	diagnostics.position = Vector2(24.0, 16.0)
-	diagnostics.size = Vector2(220.0, 44.0)
-	diagnostics.pressed.connect(func() -> void:
-		preload("res://scenes/menu/ad_diagnostics_panel.gd").open_on(shell)
-	)
-	shell.add_child(diagnostics)
+	if preload("res://scenes/menu/ad_diagnostics_panel.gd").offered():
+		var diagnostics := Button.new()
+		diagnostics.name = "AdDiagnosticsButton"
+		diagnostics.text = "AD DIAGNOSTICS"
+		diagnostics.focus_mode = Control.FOCUS_NONE
+		diagnostics.position = Vector2(24.0, 16.0)
+		diagnostics.size = Vector2(220.0, 44.0)
+		diagnostics.pressed.connect(func() -> void:
+			preload("res://scenes/menu/ad_diagnostics_panel.gd").open_on(shell)
+		)
+		shell.add_child(diagnostics)
 	shell.add_child(_coin_ad_hotspot(card_pos, scale, Rect2(400, 720, 360, 220), _skip_coin_ad, tex))
 	_coin_ad_watch = _coin_ad_hotspot(card_pos, scale, Rect2(780, 720, 420, 220), _watch_coin_ad, tex)
 	shell.add_child(_coin_ad_watch)
@@ -3040,16 +3041,17 @@ func _build_pause() -> void:
 	pause_layer.add_child(_pause_leave)
 	_privacy_button = _make_privacy_button()
 	pause_layer.add_child(_privacy_button)
-	var diagnostics := Button.new()
-	diagnostics.name = "AdDiagnosticsButton"
-	diagnostics.text = "AD DIAGNOSTICS"
-	diagnostics.focus_mode = Control.FOCUS_NONE
-	diagnostics.position = Vector2(24.0, RR.VIEW_H - 64.0)
-	diagnostics.size = Vector2(220.0, 44.0)
-	diagnostics.pressed.connect(func() -> void:
-		preload("res://scenes/menu/ad_diagnostics_panel.gd").open_on(pause_layer)
-	)
-	pause_layer.add_child(diagnostics)
+	if preload("res://scenes/menu/ad_diagnostics_panel.gd").offered():
+		var diagnostics := Button.new()
+		diagnostics.name = "AdDiagnosticsButton"
+		diagnostics.text = "AD DIAGNOSTICS"
+		diagnostics.focus_mode = Control.FOCUS_NONE
+		diagnostics.position = Vector2(24.0, RR.VIEW_H - 64.0)
+		diagnostics.size = Vector2(220.0, 44.0)
+		diagnostics.pressed.connect(func() -> void:
+			preload("res://scenes/menu/ad_diagnostics_panel.gd").open_on(pause_layer)
+		)
+		pause_layer.add_child(diagnostics)
 	var ads := get_node_or_null("/root/RewardedAds")
 	if ads and ads.has_signal("privacy_options_changed") and not ads.privacy_options_changed.is_connected(_sync_privacy_button):
 		ads.privacy_options_changed.connect(_sync_privacy_button)

@@ -56,6 +56,8 @@ func _production_quiet(menu) -> bool:
 		return false
 	if menu.find_child("SpeedLogButton", true, false) != null:
 		return false
+	if menu.find_child("AdDiagnosticsButton", true, false) != null:
+		return false
 	for child in menu.get_children():
 		var script = child.get_script()
 		if script != null and str(script.resource_path).ends_with("consent_debug_panel.gd"):
@@ -131,6 +133,8 @@ func _account_round_trip(menu, session) -> bool:
 	menu._open_settings()
 	var settings = menu.get_node_or_null("SettingsOverlay")
 	if settings == null or not _has_label(settings, "ACCOUNT") or not _has_label(settings, "PRIVACY SETTINGS"):
+		return false
+	if settings.get_node_or_null("AdDiagnosticsButton") != null:
 		return false
 	if not _inside(settings):
 		return false

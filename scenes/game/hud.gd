@@ -300,7 +300,8 @@ func set_coins(value: int) -> void:
 	if value == _coins:
 		return
 	_coins = value
-	_coin_text.set_value(str(maxi(0, value)))
+	if _coin_text != null:
+		_coin_text.set_value(str(maxi(0, value)))
 
 
 func _build_feed() -> void:

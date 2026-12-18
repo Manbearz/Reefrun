@@ -737,7 +737,7 @@ func _test_shared_sequences() -> void:
 	var menu_src := FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
 	var game_src := FileAccess.get_file_as_string("res://scenes/game/game.gd")
 	var panel_src := FileAccess.get_file_as_string("res://scenes/menu/ad_diagnostics_panel.gd")
-	_check("phone_can_open_and_copy_the_report", menu_src.contains("AdDiagnosticsButton") and game_src.contains("AdDiagnosticsButton") and panel_src.contains("clipboard_set") and panel_src.contains("diagnostic_report") and not panel_src.contains("access_token") and not panel_src.contains("player_id"))
+	_check("phone_can_open_and_copy_the_report", menu_src.contains("AdDiagnosticsButton") and game_src.contains("AdDiagnosticsButton") and menu_src.contains(".offered()") and game_src.contains(".offered()") and panel_src.contains("clipboard_set") and panel_src.contains("diagnostic_report") and panel_src.contains("monetization_mode() == \"diagnostic\"") and not panel_src.contains("access_token") and not panel_src.contains("player_id"))
 	session.match_mode = "unlimited"
 	var mobile := MobileScript.new()
 	root.add_child(mobile)

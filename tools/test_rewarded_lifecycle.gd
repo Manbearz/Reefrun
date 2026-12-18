@@ -45,6 +45,7 @@ func _run() -> void:
 	_check("editor_uses_mock", ads._provider != null and ads._provider.get_script() == Mock)
 	_check_configuration()
 	await _test_success(ads, session)
+	await _test_standing_bonus_doubles_once(ads, session)
 	await _test_unavailable_and_failures(ads, session)
 	await _test_callback_order(ads, session)
 	await _test_isolation(ads, session)
@@ -168,6 +169,9 @@ func _check_configuration() -> void:
 	_check("physics_unchanged", project.contains("common/physics_interpolation=true") and project.contains("common/physics_ticks_per_second=60"))
 	_check("swim_save_interval_unchanged", session_source.contains("SWIM_SAVE_MSEC := 2500"))
 	_check("export_cannot_force_a_reward", not earned.contains("OS.has_feature") and game_source.contains("var _reward_reconcile_msec := 15000"))
+	var menu_source := FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
+	var panel_source := FileAccess.get_file_as_string("res://scenes/menu/ad_diagnostics_panel.gd")
+	_check("public_build_hides_ad_diagnostics", game_source.contains("ad_diagnostics_panel.gd\").offered()") and menu_source.contains("ad_diagnostics_panel.gd\").offered()") and panel_source.contains("monetization_mode() == \"diagnostic\""))
 
 
 func _test_success(ads: Node, session) -> void:
@@ -179,6 +183,31 @@ func _test_success(ads: Node, session) -> void:
 	await process_frame
 	await process_frame
 	_check("successful_reward_once", _wallet(session) == 20 and game._coin_reward_claimed and _disk_coins() == 20, "wallet=%d disk=%d" % [_wallet(session), _disk_coins()])
+	await _drop(game)
+
+
+func _test_standing_bonus_doubles_once(ads: Node, session) -> void:
+	# A gold finish pays 10 once. The rewarded ad adds the run total, which
+	# already includes that 10, exactly once. A second watch and a second
+	# bonus call do not pay again.
+	_prepare(session, 4)
+	var game := _boot()
+	var hud = load("res://scenes/game/hud.gd").new()
+	hud._coins = 14
+	game.hud = hud
+	game._run_coins = 4
+	game._standing_paid = false
+	game._grant_standing_bonus(0)
+	game._grant_standing_bonus(0)
+	_check("standing_bonus_once", _wallet(session) == 14 and int(game._run_coins) == 14 and game._standing_paid, "wallet=%d run=%d" % [_wallet(session), int(game._run_coins)])
+	ads.set_mock_outcome(Mock.Outcome.SUCCESS, false, 0.0)
+	var shows_before: int = int(ads.mock_show_count())
+	_offer(game, int(game._run_coins))
+	game._coin_ad_watch.pressed.emit()
+	game._coin_ad_watch.pressed.emit()
+	await process_frame
+	await process_frame
+	_check("standing_double_pays_once", _wallet(session) == 28 and game._coin_reward_claimed and int(ads.mock_show_count()) == shows_before + 1, "wallet=%d shows=%d" % [_wallet(session), int(ads.mock_show_count())])
 	await _drop(game)
 
 

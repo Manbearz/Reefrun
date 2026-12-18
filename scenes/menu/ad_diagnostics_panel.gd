@@ -2,12 +2,19 @@ extends Control
 
 # Temporary on-device view of the shared rewarded-ad loader.
 # The report is the same text the Copy button puts on the clipboard.
+# Public production builds do not show the button. An internal diagnostic
+# TestFlight still can.
 
+const AdConfig := preload("res://scripts/ads/ad_config.gd")
 const _PANEL := preload("res://scenes/menu/ad_diagnostics_panel.gd")
 
 
+static func offered() -> bool:
+	return AdConfig.monetization_mode() == "diagnostic"
+
+
 static func open_on(host: Node) -> void:
-	if host == null:
+	if host == null or not offered():
 		return
 	var existing := host.get_node_or_null("AdDiagnostics")
 	if existing != null:
