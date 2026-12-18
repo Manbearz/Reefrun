@@ -146,7 +146,14 @@ jobs:
               ),
               "Metal": ("MTLTensorDomain",),
           }
-          apps = sorted(pathlib.Path("/Applications").glob("Xcode*.app"))
+          apps = []
+          seen = set()
+          for app in sorted(pathlib.Path("/Applications").glob("Xcode*.app")):
+              resolved = app.resolve()
+              if resolved in seen or not resolved.is_dir():
+                  continue
+              seen.add(resolved)
+              apps.append(resolved)
           if not apps:
               print("No Xcode is installed on this runner.")
               sys.exit(1)
