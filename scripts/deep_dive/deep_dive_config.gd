@@ -45,7 +45,7 @@ static func dive_pipe(index: int) -> int:
 
 
 static func intro_total() -> float:
-	return TRANSITION_IN + COUNTDOWN_STEP * 3.0
+	return TRANSITION_IN
 
 
 static func lane_center(lane: int) -> float:

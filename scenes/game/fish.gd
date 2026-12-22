@@ -32,6 +32,12 @@ var _hat: Sprite2D
 var _hit_area: Area2D
 var _hit_shape: CollisionShape2D
 var motion_lock := false
+var swim_lock := false
+var coral_glide := false
+# How much of the Coral Caverns glide is in charge: 0 is normal swimming and 1
+# is the cave. The cave sets it every step. Everything else only reads it.
+var coral_weight := 0.0
+var coral_exit_tap := false
 var dive_face := 0.0
 var dive_pose := 0.0
 var dive_tilt := 0.0
@@ -115,6 +121,9 @@ func apply_hat(index: int) -> void:
 func reset_for_match() -> void:
 	position = start_origin
 	velocity = Vector2.ZERO
+	coral_glide = false
+	coral_weight = 0.0
+	coral_exit_tap = false
 	next_flap_index = 0
 	bob_t = 0.0
 	if _sprite:
@@ -145,6 +154,10 @@ func set_dive_facing(pose: float, tilt: float) -> void:
 
 func release_dive() -> void:
 	motion_lock = false
+	swim_lock = false
+	coral_glide = false
+	coral_weight = 0.0
+	coral_exit_tap = false
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT
 	dive_face = 0.0
 	dive_pose = 0.0
@@ -163,6 +176,14 @@ func tick(delta: float) -> void:
 		_apply_dive_facing(delta)
 		if is_player and _fatal_overlap():
 			kill()
+		return
+	if swim_lock and alive:
+		if coral_glide:
+			_face_coral(delta)
+		else:
+			_face_velocity()
+		if is_player:
+			position.x = RR.PLAYER_X
 		return
 	if not alive:
 		simulate_vertical(delta)
@@ -203,20 +224,49 @@ func _apply_dive_facing(delta: float) -> void:
 		_hit_shape.rotation = lerpf(PI * 0.5, 0.0, dive_pose)
 
 
+func _face_coral(delta: float) -> void:
+	if _sprite == null:
+		return
+	var glide := CoralCourse.smooth_tilt(_sprite.rotation, velocity.y, delta)
+	if coral_weight >= 1.0:
+		_sprite.rotation = glide
+		return
+	# While the controls are handed over the pose is handed over too, from the
+	# normal tilt to the glide tilt and back, so the fish never snaps between them.
+	_sprite.rotation = lerp_angle(velocity_tilt(velocity.y), glide, coral_weight)
+
+
+static func velocity_tilt(vy: float) -> float:
+	return clampf(remap(vy, -RR.FLAP, 420.0, -0.45, 1.15), -0.5, 1.2)
+
+
 func _face_velocity() -> void:
-	_sprite.rotation = clampf(remap(velocity.y, -RR.FLAP, 420.0, -0.45, 1.15), -0.5, 1.2)
+	_sprite.rotation = velocity_tilt(velocity.y)
 
 
 func flap(play_sound := false) -> void:
 	if motion_lock or not alive:
 		return
+	# The cave glide takes the tap away only once it is fully in charge. Before
+	# that a tap is a smaller push the more of the glide has taken over. A fish
+	# locked by anything else, like the shark dive, still ignores it.
+	var handing_over := swim_lock and coral_glide and coral_weight < 1.0
+	if swim_lock and not handing_over and not coral_exit_tap:
+		return
 	started = true
-	velocity.y = -RR.FLAP
+	if coral_exit_tap:
+		# A new tap during the exit blend is a full flap. A finger that was
+		# already held never reaches here, so the hold cannot become a jump.
+		velocity.y = -RR.FLAP
+	elif handing_over and coral_weight > 0.0:
+		velocity.y = CoralCourse.tap_velocity(velocity.y, coral_weight)
+	else:
+		velocity.y = -RR.FLAP
 	if is_player:
 		flap_cd = 0.0
 	else:
 		flap_cd = 0.08
-	if _sprite:
+	if _sprite and not handing_over:
 		_face_velocity()
 	if play_sound:
 		var sfx := get_node_or_null("/root/Sfx")
@@ -245,6 +295,10 @@ func kill() -> void:
 	if not alive:
 		return
 	motion_lock = false
+	swim_lock = false
+	coral_glide = false
+	coral_weight = 0.0
+	coral_exit_tap = false
 	dive_pose = 0.0
 	dive_tilt = 0.0
 	if _hit_shape:

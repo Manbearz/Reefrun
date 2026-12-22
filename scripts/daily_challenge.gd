@@ -16,6 +16,10 @@ const DiveCourseScript := preload("res://scripts/deep_dive/dive_course.gd")
 # will then reject the unversioned id. Do not flip this until that migration
 # is applied, or today's challenge stops loading.
 const ACCEPTS_UNVERSIONED_DAILY_ID := true
+# Layout 6 is the four-event Daily course. The client can play it when a
+# challenge id ends in :lv6. Claims stay on current_layout_version() until the
+# production server publishes that id. Do not point claims at layout 6 yet.
+const EVENTS_LAYOUT_VERSION := 6
 
 static func challenge_id(utc_date: String, course_version: int, physics_version: int) -> String:
 	return "daily:%s:cv%d:pv%d" % [utc_date, course_version, physics_version]
@@ -102,10 +106,13 @@ static func from_server(data: Variant) -> Dictionary:
 	var layout_version := 0
 	var current_id := challenge_id(date, course_version, physics_version)
 	var layout_id := layout_challenge_id(date, course_version, physics_version, current_layout_version())
+	var events_id := layout_challenge_id(date, course_version, physics_version, EVENTS_LAYOUT_VERSION)
 	if cid == current_id and ACCEPTS_UNVERSIONED_DAILY_ID:
 		layout_version = 0
 	elif cid == layout_id:
 		layout_version = current_layout_version()
+	elif cid == events_id:
+		layout_version = EVENTS_LAYOUT_VERSION
 	else:
 		return {}
 	if seed != derive_seed(date, course_version):
@@ -282,10 +289,20 @@ static func eligible(utc_date: String, server_unix: int) -> bool:
 static func ghost_compatible(run, challenge: Dictionary) -> bool:
 	if run == null or str(challenge.get("challenge_id", "")) == "":
 		return run != null
+	var layout := int(challenge.get("layout_version", challenge.get("dive_layout_version", 0)))
+	if challenge.has("layout_version") and int(run.layout_version) != int(challenge.get("layout_version", -1)):
+		return false
+	if challenge.has("dive_layout_version") and int(run.layout_version) != layout and layout >= EVENTS_LAYOUT_VERSION:
+		return false
+	if challenge.has("replay_version") and int(run.version) != int(challenge.get("replay_version", -1)):
+		return false
+	var course_ok := int(run.course_version) == int(challenge.get("course_version", -1))
+	if layout >= EVENTS_LAYOUT_VERSION:
+		course_ok = int(run.course_version) == GhostRun.COURSE_VERSION_EVENTS and int(run.layout_version) == layout
 	return (
 		str(run.challenge_id) == str(challenge.get("challenge_id", ""))
 		and int(run.course_seed) == int(challenge.get("course_seed", 0))
-		and int(run.course_version) == int(challenge.get("course_version", -1))
+		and course_ok
 		and int(run.physics_version) == int(challenge.get("physics_version", -1))
 	)
 

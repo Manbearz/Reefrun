@@ -1450,10 +1450,11 @@ func remember_referral_code(code: String) -> bool:
 
 
 func remember_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coins: int, dive: Dictionary = {}, upload: bool = true) -> void:
-	if not DailyMissionsScript.should_report(match_mode, practice_daily):
+	var diagnostic := editor_daily_test_enabled() or DiveTestMode.engaged() or EventLab.engaged()
+	if not DailyMissionsScript.should_report(match_mode, practice_daily, diagnostic):
 		return
 	var entered := int(dive.get("dives_entered", 0))
-	if not DailyMissionsScript.valid_run_id(run_id) or not DailyMissionsScript.accept_run(pipes, seconds, gameplay_coins, entered) or not DailyMissionsScript.accept_dive(pipes, dive):
+	if not DailyMissionsScript.valid_run_id(run_id) or not DailyMissionsScript.accept_run(pipes, seconds, gameplay_coins, entered, dive) or not DailyMissionsScript.accept_dive(pipes, dive):
 		push_warning("[missions] run not counted pipes=%d seconds=%d coins=%d" % [pipes, seconds, gameplay_coins])
 		return
 	var owner := _owner_for_new_pending()
@@ -1467,7 +1468,7 @@ func remember_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coi
 		if held != pending_mission_hold:
 			pending_mission_hold = held
 			_save()
-		elif pending_mission_runs.size() >= DailyMissionsScript.MAX_PENDING_RUNS and pending_mission_hold.size() >= DailyMissionsScript.MAX_MISSION_HOLD and DailyMissionsScript.valid_run_id(run_id) and DailyMissionsScript.accept_run(pipes, seconds, gameplay_coins, entered) and DailyMissionsScript.accept_dive(pipes, dive):
+		elif pending_mission_runs.size() >= DailyMissionsScript.MAX_PENDING_RUNS and pending_mission_hold.size() >= DailyMissionsScript.MAX_MISSION_HOLD and DailyMissionsScript.valid_run_id(run_id) and DailyMissionsScript.accept_run(pipes, seconds, gameplay_coins, entered, dive) and DailyMissionsScript.accept_dive(pipes, dive):
 			mission_runs_refused += 1
 			push_warning("[missions] queue full; run %s was not stored. Older unsubmitted runs were kept." % run_id)
 			_save()
@@ -1626,6 +1627,7 @@ func remember_claimed_course(challenge: Dictionary) -> bool:
 	pending_daily_start["course_seed"] = int(challenge.get("course_seed", 0))
 	pending_daily_start["course_version"] = int(challenge.get("course_version", 0))
 	pending_daily_start["physics_version"] = int(challenge.get("physics_version", 0))
+	pending_daily_start["dive_layout_version"] = int(challenge.get("dive_layout_version", challenge.get("layout_version", 0)))
 	pending_daily_start["resets_at_unix"] = int(challenge.get("resets_at_unix", pending_daily_start.get("resets_at_unix", 0)))
 	pending_daily_start["player_id"] = player_id
 	if not _commit_profile():
@@ -1656,6 +1658,7 @@ func stage_daily_start(challenge: Dictionary) -> bool:
 	pending_daily_start["course_seed"] = int(challenge.get("course_seed", 0))
 	pending_daily_start["course_version"] = int(challenge.get("course_version", 0))
 	pending_daily_start["physics_version"] = int(challenge.get("physics_version", 0))
+	pending_daily_start["dive_layout_version"] = int(challenge.get("dive_layout_version", challenge.get("layout_version", 0)))
 	pending_daily_start["player_id"] = player_id
 	if pending_claim_key == "":
 		pending_claim_key = str(pending_daily_start.get("key", ""))
@@ -1674,6 +1677,7 @@ func stored_daily_challenge() -> Dictionary:
 		"course_seed": int(pending_daily_start.get("course_seed", 0)),
 		"course_version": int(pending_daily_start.get("course_version", 0)),
 		"physics_version": int(pending_daily_start.get("physics_version", 0)),
+		"dive_layout_version": int(pending_daily_start.get("dive_layout_version", 0)),
 		"server_confirmed": true,
 	}
 	return challenge

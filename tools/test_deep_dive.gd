@@ -103,6 +103,12 @@ func _test_harpoon_before_dive() -> bool:
 	if ev.state != GameplayEvents.State.HARPOON_CLEANUP:
 		return false
 	ev.tick(DeepDiveConfig.HARPOON_CLEANUP + DT)
+	if ev.state != GameplayEvents.State.DIVE_PENDING or ev.dive_number != 1:
+		return false
+	ev.tick(DT)
+	if not ev.dive_approach_ready():
+		return false
+	ev.notify_dive_entered()
 	return ev.state == GameplayEvents.State.DIVE_TRANSITION_IN and ev.dive_number == 1
 
 
@@ -130,6 +136,9 @@ func _test_duration() -> bool:
 		var step := minf(DT, left)
 		ev.tick(step)
 		left -= step
+	if ev.state != GameplayEvents.State.DEEP_DIVE or not is_equal_approx(ev.active_dive_time, DeepDiveConfig.DURATION):
+		return false
+	ev.notify_dive_exited()
 	return ev.state == GameplayEvents.State.DIVE_TRANSITION_OUT and is_equal_approx(ev.active_dive_time, DeepDiveConfig.DURATION)
 
 
@@ -143,6 +152,9 @@ func _test_pause() -> bool:
 		return false
 	ev.set_paused(false)
 	ev.tick(15.0)
+	if ev.state != GameplayEvents.State.DEEP_DIVE or not is_equal_approx(ev.active_dive_time, 20.0):
+		return false
+	ev.notify_dive_exited()
 	return ev.state == GameplayEvents.State.DIVE_TRANSITION_OUT and is_equal_approx(ev.active_dive_time, 20.0)
 
 
@@ -404,8 +416,8 @@ func _test_dive_swoosh() -> bool:
 	if long_clip.get_length() < 0.20 or long_clip.get_length() > 0.25:
 		push_error("[deep-dive] long swoosh length %.3f" % long_clip.get_length())
 		return false
-	if down_clip.get_length() < 0.28 or down_clip.get_length() > 0.50 or up_clip.get_length() < 0.28 or up_clip.get_length() > 0.50:
-		push_error("[deep-dive] transition length")
+	if down_clip.get_length() < 0.90 or down_clip.get_length() > 1.60 or up_clip.get_length() < 0.90 or up_clip.get_length() > 1.60:
+		push_error("[deep-dive] transition length down=%.3f up=%.3f" % [down_clip.get_length(), up_clip.get_length()])
 		return false
 	if int(sfx.get("_players").size()) != 8 or int(sfx.get("_dive_players").size()) != 3:
 		push_error("[deep-dive] audio pool changed")
@@ -675,6 +687,7 @@ func _test_swim_restored() -> bool:
 	var ev := GameplayEvents.new()
 	ev.debug_force_state(GameplayEvents.State.DEEP_DIVE)
 	ev.tick(DeepDiveConfig.DURATION)
+	ev.notify_dive_exited()
 	ev.tick(DeepDiveConfig.TRANSITION_OUT)
 	if ev.state != GameplayEvents.State.RESUME_SWIMMING or ev.suppresses_flap() or not ev.pipes_allowed():
 		return false
@@ -806,10 +819,13 @@ func _drain(ev: GameplayEvents) -> bool:
 				ev.tick(0.5)
 			GameplayEvents.State.DIVE_PENDING:
 				ev.tick(DT)
+				if ev.dive_approach_ready():
+					ev.notify_dive_entered()
 			GameplayEvents.State.DIVE_TRANSITION_IN:
 				ev.tick(DeepDiveConfig.intro_total())
 			GameplayEvents.State.DEEP_DIVE:
 				ev.tick(DeepDiveConfig.DURATION)
+				ev.notify_dive_exited()
 			GameplayEvents.State.DIVE_TRANSITION_OUT:
 				ev.tick(DeepDiveConfig.TRANSITION_OUT)
 			GameplayEvents.State.RESUME_SWIMMING:

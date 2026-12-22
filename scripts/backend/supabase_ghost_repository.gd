@@ -30,7 +30,10 @@ func _cached(course_seed: int, challenge_id: String) -> Array:
 			continue
 		if challenge_id != "" and run.challenge_id != challenge_id:
 			continue
-		if run.course_version != RR.COURSE_VERSION or run.physics_version != RR.PHYSICS_VERSION:
+		var expect_course := RR.COURSE_VERSION
+		if challenge_id.ends_with(":lv6"):
+			expect_course = GhostRunScript.COURSE_VERSION_EVENTS
+		if run.course_version != expect_course or run.physics_version != RR.PHYSICS_VERSION:
 			continue
 		out.append(run)
 	return out
@@ -49,6 +52,17 @@ func _from_row(row: Variant):
 	run.challenge_id = str(row.get("challenge_id", ""))
 	run.physics_version = int(row.get("physics_version", 1))
 	run.course_version = int(row.get("course_version", 1))
+	run.layout_version = int(row.get("layout_version", 0))
+	if not row.has("version") and run.layout_version >= GhostRunScript.LAYOUT_EVENTS:
+		run.version = GhostRunScript.VERSION_HOLDS
+	var holds: Variant = row.get("hold_spans", [])
+	var packed_holds := PackedInt32Array()
+	if holds is Array:
+		for v in holds:
+			packed_holds.append(int(v))
+	elif holds is PackedInt32Array:
+		packed_holds = holds
+	run.hold_spans = packed_holds
 	run.display_name = str(row.get("display_name", "YOU"))
 	run.player_name = run.display_name
 	run.fish_id = str(row.get("fish_id", "fish_blue"))

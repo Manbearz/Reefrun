@@ -50,6 +50,7 @@ func _read_run(cfg: ConfigFile, sec: String):
 	run.version = int(cfg.get_value(sec, "version", 1))
 	run.physics_version = int(cfg.get_value(sec, "physics_version", 1))
 	run.course_version = int(cfg.get_value(sec, "course_version", 1))
+	run.layout_version = int(cfg.get_value(sec, "layout_version", 0))
 	run.course_seed = int(cfg.get_value(sec, "course_seed", 0))
 	run.challenge_id = str(cfg.get_value(sec, "challenge_id", ""))
 	run.player_name = str(cfg.get_value(sec, "player_name", "YOU"))
@@ -65,6 +66,9 @@ func _read_run(cfg: ConfigFile, sec: String):
 	var flaps: Variant = cfg.get_value(sec, "flap_ticks", PackedInt32Array())
 	if flaps is PackedInt32Array:
 		run.flap_ticks = flaps
+	var holds: Variant = cfg.get_value(sec, "hold_spans", PackedInt32Array())
+	if holds is PackedInt32Array:
+		run.hold_spans = holds
 	if run.display_name.is_empty():
 		run.display_name = run.player_name
 	return run
@@ -74,6 +78,7 @@ func _write_run(cfg: ConfigFile, sec: String, run) -> void:
 	cfg.set_value(sec, "version", run.version)
 	cfg.set_value(sec, "physics_version", run.physics_version)
 	cfg.set_value(sec, "course_version", run.course_version)
+	cfg.set_value(sec, "layout_version", run.layout_version)
 	cfg.set_value(sec, "course_seed", run.course_seed)
 	cfg.set_value(sec, "challenge_id", run.challenge_id)
 	cfg.set_value(sec, "player_name", run.player_name)
@@ -83,6 +88,7 @@ func _write_run(cfg: ConfigFile, sec: String, run) -> void:
 	cfg.set_value(sec, "death_tick", run.death_tick)
 	cfg.set_value(sec, "score", run.score)
 	cfg.set_value(sec, "flap_ticks", run.flap_ticks)
+	cfg.set_value(sec, "hold_spans", run.hold_spans)
 	cfg.set_value(sec, "source", run.source)
 	cfg.set_value(sec, "run_id", run.run_id)
 	cfg.set_value(sec, "player_id", run.player_id)

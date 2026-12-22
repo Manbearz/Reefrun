@@ -52,7 +52,9 @@ static func generate(dive_number: int, seed: int) -> Array[Dictionary]:
 	var speed: float = profile["scroll"]
 	var duration: float = profile["duration"]
 	var travel: float = profile["first_travel"]
-	var end_travel := speed * duration + RR.VIEW_H
+	# The last rock is the one the fish is passing, or has just passed, at the
+	# end of the active dive. Nothing is generated past that mark.
+	var end_travel := speed * duration
 	var specs: Array[Dictionary] = []
 	var order := _opening_order(kinds, rng)
 	var cursor := 0

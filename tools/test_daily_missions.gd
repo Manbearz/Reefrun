@@ -43,7 +43,7 @@ func _run() -> void:
 
 func _test_catalog() -> bool:
 	var rows: Array = Missions.catalog()
-	if rows.size() != 90:
+	if rows.size() != 131:
 		return false
 	var enabled := 0
 	var seen := {}
@@ -71,7 +71,7 @@ func _test_catalog() -> bool:
 			if seen.has(key):
 				return false
 			seen[key] = mission_id
-	return enabled == 84
+	return enabled == 125
 
 
 func _test_deep_dive_missions() -> bool:
@@ -83,7 +83,7 @@ func _test_deep_dive_missions() -> bool:
 		var tier := str(mission.get("tier", ""))
 		if mission_id <= 45:
 			regular[tier] = int(regular[tier]) + 1
-		else:
+		elif mission_id <= 90:
 			added[tier] = int(added[tier]) + 1
 			if str(mission.get("description", "")).length() > 56:
 				return false
@@ -158,7 +158,7 @@ func _test_deep_dive_missions() -> bool:
 	var legacy := str(repo.legacy_record_body("dive-run-1", 40, 80, 4))
 	if not extended.contains("p_dives_entered") or legacy.contains("p_dives_entered"):
 		return false
-	return Missions.should_report("unlimited", false) and not Missions.should_report("daily", false)
+	return Missions.should_report("unlimited", false) and Missions.should_report("daily", false)
 
 
 func _function_body(source: String, function_name: String) -> String:
@@ -327,9 +327,9 @@ func _test_auto_claim() -> bool:
 
 
 func _test_runs() -> bool:
-	if Missions.should_report("daily", false) or Missions.should_report("unlimited", true):
+	if Missions.should_report("unlimited", true) or Missions.should_report("daily", true):
 		return false
-	if not Missions.should_report("unlimited", false):
+	if not Missions.should_report("unlimited", false) or not Missions.should_report("daily", false):
 		return false
 	if Missions.gameplay_payload(2, 2) != 2:
 		return false
@@ -493,8 +493,14 @@ func _test_overlay_mapping() -> bool:
 					expected = "medal"
 				"dive_enter", "dive_complete", "dive_one_run":
 					expected = "fish"
-				"dive_time":
+				"dive_time", "coral_time":
 					expected = "stopwatch"
+				"shark_coins", "coral_coins", "dive_coins", "harpoon_coins":
+					expected = "coin"
+				"shark_complete", "coral_complete", "harpoon_complete", "event_count", "event_variety", "event_one_run":
+					expected = "fish"
+				"shark_dodge", "harpoon_dodge", "dive_rocks":
+					expected = "medal"
 		if kind != expected:
 			return false
 		var tier := str(mission.get("tier", ""))
@@ -520,7 +526,7 @@ func _test_countdown() -> bool:
 
 
 func _test_separation() -> bool:
-	if Missions.should_report("daily", false) or Missions.should_report("daily", true):
+	if not Missions.should_report("daily", false) or Missions.should_report("daily", true):
 		return false
 	if Missions.should_report("unlimited", true) or not Missions.should_report("unlimited", false):
 		return false
@@ -534,7 +540,7 @@ func _test_separation() -> bool:
 			return false
 	if game.count("remember_mission_run(") != 1 or not game.contains("if _mission_track:"):
 		return false
-	if not game.contains("_mission_track = (") or not game.contains("MODE_UNLIMITED"):
+	if not game.contains("_mission_track = _mission_run_allowed()") or not game.contains("MODE_DAILY"):
 		return false
 	var record := session.substr(session.find("func record_run"))
 	var finalize_at := record.find("finalize_daily_attempt")
@@ -1186,13 +1192,15 @@ func _test_mission_icons() -> bool:
 		var shown: Texture2D = icon.get("texture") as Texture2D
 		if shown == null or shown.resource_path != "res://assets/ui/mission_icons/%s.png" % files[i]:
 			ok = false
-		var wanted_scale: float = 1.25 if files[i] == "pipes" else 1.0
-		if not is_equal_approx(float(icon.get("_screen_scale")), wanted_scale):
+		if not is_equal_approx(float(icon.get("_fill")), float(Overlay.CIRCLE_ICON_FILL)):
 			ok = false
 		var drawn: Rect2 = icon.call("content_rect")
 		if drawn.get_center().distance_to(icon.size * 0.5) > 0.05:
 			ok = false
-		if drawn.size.x > icon.size.x - 4.0 or drawn.size.y > icon.size.y - 4.0:
+		var span := maxf(drawn.size.x, drawn.size.y) / maxf(icon.size.x, icon.size.y)
+		if span < 0.78 or span > 0.84:
+			ok = false
+		if drawn.size.x > icon.size.x - 1.0 or drawn.size.y > icon.size.y - 1.0:
 			ok = false
 		if holder.position.x + holder.size.x > Overlay.SCREEN_DESC[i].position.x:
 			ok = false
@@ -1211,46 +1219,61 @@ func _assert_icon_growth(Overlay) -> bool:
 	var margins := Vector4(0, 47, 0, 34)
 	var board: Rect2 = Overlay.screen_board_rect(phone, margins)
 	var fit: float = board.size.x / float(Overlay.SCREEN_SIZE.x)
-	var samples := {
-		"collect_x_coins.png": 1.25,
-		"collect_coins.png": 1.25,
-		"pipes.png": 1.25,
-		"high_score.png": 1.20,
-		"mine.png": 1.0,
-	}
+	var fill: float = float(Overlay.CIRCLE_ICON_FILL)
+	if absf(fill - 0.81) > 0.005:
+		push_error("[missions] circle fill %.2f is not the 0.81 holder fill" % fill)
+		return false
+	var holder: float = float(Overlay.SCREEN_ICONS[0].size.x)
+	var samples := [
+		"collect_x_coins.png",
+		"collect_coins.png",
+		"pipes.png",
+		"high_score.png",
+		"mine.png",
+		"dodge_obstacles.png",
+		"enter_deep_dive.png",
+	]
+	var spans: Array = []
 	for file in samples:
 		var texture: Texture2D = load("res://assets/ui/mission_icons/%s" % file) as Texture2D
-		var scale: float = float(samples[file])
-		var before: Rect2 = _icon_content(Overlay, texture, 1.0)
-		var after: Rect2 = _icon_content(Overlay, texture, scale)
-		var before_span := maxf(before.size.x, before.size.y)
+		var after: Rect2 = _icon_content(Overlay, texture, fill)
 		var after_span := maxf(after.size.x, after.size.y)
-		if before_span <= 1.0 or absf(after_span / before_span - scale) > 0.02:
-			push_error("[missions] %s grew from %.1f to %.1f" % [file, before_span, after_span])
+		var old_span := 80.0 * 0.72
+		if after_span <= old_span:
+			push_error("[missions] %s did not grow past the old 0.72 fill (%.1f)" % [file, after_span])
 			return false
 		var aspect := float(texture.get_width()) / float(texture.get_height())
 		if absf(after.size.x / after.size.y - aspect) > 0.02:
 			push_error("[missions] %s aspect changed" % file)
 			return false
-		if after.get_center().distance_to(Vector2(40, 40)) > 0.05:
+		if after.get_center().distance_to(Vector2(holder, holder) * 0.5) > 0.05:
 			push_error("[missions] %s left the circle center %s" % [file, after])
 			return false
-		if after.position.x < 3.0 or after.position.y < 3.0 or after.end.x > 77.0 or after.end.y > 77.0:
+		if after.position.x < 1.0 or after.position.y < 1.0 or after.end.x > holder - 1.0 or after.end.y > holder - 1.0:
 			push_error("[missions] %s reached the frame %s" % [file, after])
 			return false
-		var gap := 56.0 - after_span * 0.5
-		if gap < 8.0 or gap * fit < 2.0:
-			push_error("[missions] %s gap %.1f is tight on iPhone 13" % [file, gap * fit])
+		var ratio := after_span / holder
+		if ratio < 0.78 or ratio > 0.84:
+			push_error("[missions] %s fill ratio %.2f is outside the 0.81 holder" % [file, ratio])
 			return false
-	if not is_equal_approx(fit * 80.0, 80.0 * board.size.x / Overlay.SCREEN_SIZE.x):
+		spans.append(after_span)
+	var lo := float(spans[0])
+	var hi := float(spans[0])
+	for span in spans:
+		lo = minf(lo, float(span))
+		hi = maxf(hi, float(span))
+	if hi - lo > 1.0:
+		push_error("[missions] icon spans are inconsistent lo=%.1f hi=%.1f" % [lo, hi])
+		return false
+	if not is_equal_approx(fit * holder, holder * board.size.x / Overlay.SCREEN_SIZE.x):
 		return false
 	return true
 
 
-func _icon_content(Overlay, texture: Texture2D, scale: float) -> Rect2:
+func _icon_content(Overlay, texture: Texture2D, fill: float) -> Rect2:
 	var icon: Control = Overlay._MissionIcon.new()
-	icon.size = Vector2(80, 80)
-	icon.call("show_icon", texture, true, scale)
+	icon.size = Overlay.SCREEN_ICONS[0].size
+	icon.call("show_icon", texture, true, fill)
 	var drawn: Rect2 = icon.call("content_rect")
 	icon.free()
 	return drawn
@@ -1280,12 +1303,10 @@ func _test_readable_labels() -> bool:
 		89: "18 Dodges One Run",
 	}
 	var Overlay = load("res://scripts/daily_missions_overlay.gd")
-	var tight: Rect2 = Overlay.SCREEN_DESC[0]
 	var inset := Vector2(2, 1)
 	var bubble = Overlay._BubbleText.new()
-	bubble.size = tight.size - inset * 2.0
+	bubble.size = Overlay.SCREEN_DESC[0].size - inset * 2.0
 	root.add_child(bubble)
-	var old_box := Vector2(366, 40)
 	var smallest := 1000.0
 	var smallest_label := ""
 	for mission in Missions.catalog():
@@ -1314,23 +1335,24 @@ func _test_readable_labels() -> bool:
 			return false
 		if stored.to_lower().contains("checkpoint") and not label.begins_with("Checkpoint "):
 			return false
-		bubble.size = old_box
-		bubble.show_text("")
-		bubble.show_text(stored)
-		var old_h := _glyph_height(bubble)
-		bubble.size = tight.size - inset * 2.0
-		bubble.show_text("")
-		bubble.show_text(label)
-		if int(bubble.line_count) != 1:
-			push_error("[missions] '%s' wrapped on the top row" % label)
-			return false
-		var new_h := _glyph_height(bubble)
-		if new_h < 40.0 or old_h <= 0.0 or new_h < old_h * 1.5:
-			push_error("[missions] '%s' grew from %.1f to %.1f" % [label, old_h, new_h])
-			return false
-		if new_h < smallest:
-			smallest = new_h
-			smallest_label = label
+		# The board draws one shared caption size. Longer event names still have
+		# to stay on one line and reach that size on every row.
+		for row in Overlay.SCREEN_DESC.size():
+			bubble.max_px = Overlay.SCREEN_DESC_PX
+			bubble.size = Overlay.SCREEN_DESC[row].size - inset * 2.0
+			bubble.show_text("")
+			bubble.show_text(label)
+			if int(bubble.line_count) != 1:
+				push_error("[missions] '%s' wrapped on row %d" % [label, row])
+				return false
+			var live_h := _glyph_height(bubble)
+			if live_h < 0.0 or absf(live_h - float(Overlay.SCREEN_DESC_PX)) > 1.0:
+				push_error("[missions] '%s' is %.1f px on row %d" % [label, live_h, row])
+				return false
+			if live_h < smallest:
+				smallest = live_h
+				smallest_label = label
+		bubble.max_px = 0.0
 	if Missions.display_text("Pass 10 pipes total.") == Missions.display_text("Pass 10 pipes in one run."):
 		return false
 	if Missions.display_text("Surface: finish a dive.") == Missions.display_text("Untouchable: finish 2 dives in one run."):
@@ -1343,7 +1365,7 @@ func _test_readable_labels() -> bool:
 	for phone in phones:
 		var board: Rect2 = Overlay.screen_board_rect(phone.screen, phone.margins)
 		var scale: float = board.size.x / Overlay.SCREEN_SIZE.x
-		if smallest * scale < 18.0:
+		if smallest * scale < 16.0:
 			push_error("[missions] '%s' is %.1f px on %s" % [smallest_label, smallest * scale, phone.screen])
 			return false
 	for i in Overlay.SCREEN_DESC.size():

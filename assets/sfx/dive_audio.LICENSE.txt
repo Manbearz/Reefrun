@@ -1,0 +1,19 @@
+Deep Dive environmental sounds are edited from CC0 recordings.
+
+Water loops, splash, and bubbles:
+- loop_water_01.ogg, loop_water_02.ogg, and splash_09.ogg from
+  "40 CC0 water / splash / slime SFX" by rubberduck
+  https://opengameart.org/content/40-cc0-water-splash-slime-sfx
+  License: CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+- bubbles-single1.wav, bubbles-single2.wav, bubbles-single3.wav by BMacZero
+  https://opengameart.org/content/bubble-sound-effects
+  License: CC0 1.0
+
+Rock impact:
+- rock_break.ogg by themightyglider, derived from SoundCollectah
+  https://opengameart.org/content/breaking-rock
+  https://freesound.org/people/SoundCollectah/sounds/109360/
+  License: CC0 1.0
+
+The game files are mono edits of those recordings: trimmed, lightly low-passed,
+and loop-crossfaded where the sound is continuous. No synthesized noise was added.

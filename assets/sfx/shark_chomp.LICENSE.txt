@@ -1,0 +1,9 @@
+shark_chomp.wav is a PCM conversion of crunchybite.ogg.
+
+Title: Crunchy bite
+Author: fvcalderan
+Source: https://opengameart.org/content/crunchy-bite
+License: CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The author recorded the bite. The game file is the same recording, decoded to WAV.

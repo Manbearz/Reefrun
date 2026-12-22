@@ -161,6 +161,9 @@ func prepared_roster(challenge: Dictionary) -> Array:
 func may_upload_ghost(run) -> bool:
 	if run == null or GameSession.practice_daily:
 		return false
+	# Layout 6 ghosts stay local until the production server accepts that layout.
+	if int(run.layout_version) >= DailyChallengeScript.EVENTS_LAYOUT_VERSION:
+		return false
 	if not DailyChallengeScript.may_submit(GameSession.current_challenge()):
 		return false
 	return str(run.challenge_id) == GameSession.current_challenge_id()
@@ -1058,13 +1061,18 @@ func _prefetch_challenge_ghosts() -> void:
 	var cid := str(_challenge.get("challenge_id", ""))
 	if cid.ends_with(":lv5"):
 		layout_version = DailyChallengeScript.current_layout_version()
+	elif cid.ends_with(":lv6"):
+		layout_version = DailyChallengeScript.EVENTS_LAYOUT_VERSION
+	var course_version := RR.COURSE_VERSION
+	if layout_version >= DailyChallengeScript.EVENTS_LAYOUT_VERSION:
+		course_version = GhostRun.COURSE_VERSION_EVENTS
 	var result: Dictionary = await _authed_request(
 		"POST",
 		ConfigScript.project_url() + "/rest/v1/rpc/get_ghost_runs",
 		JSON.stringify({
 			"p_challenge_id": cid,
 			"p_course_seed": int(_challenge.get("course_seed", 0)),
-			"p_course_version": RR.COURSE_VERSION,
+			"p_course_version": course_version,
 			"p_physics_version": RR.PHYSICS_VERSION,
 			"p_layout_version": layout_version,
 		}),
@@ -1815,6 +1823,13 @@ func _mission_run_has_dive_facts(run: Dictionary) -> bool:
 	for key in ["dives_entered", "dives_completed", "dive_seconds", "lane_changes", "lanes_left", "lanes_right", "obstacles", "mines"]:
 		if int(run.get(key, 0)) > 0:
 			return true
+	return _mission_run_has_event_facts(run)
+
+
+func _mission_run_has_event_facts(run: Dictionary) -> bool:
+	for key in DailyMissionsScript.EVENT_FACT_KEYS:
+		if int(run.get(key, 0)) > 0:
+			return true
 	return false
 
 
@@ -1867,8 +1882,21 @@ func flush_daily_missions() -> void:
 		var result: Dictionary = await _authed_request("POST", _missions.record_url(), body, true, false)
 		var used_legacy := false
 		if _mission_schema_mismatch(result):
+			# Production still scores the 12-argument Deep Dive recorder. Retry
+			# that signature so pipe and dive missions keep recording until the
+			# event arguments are deployed. Event-only progress waits for that
+			# migration and is not written as zero on a dropped run.
+			push_warning("[missions] event recorder missing; retrying run %s with Deep Dive arguments" % run_id)
+			result = await _authed_request(
+				"POST",
+				_missions.record_url(),
+				_missions.dive_record_body(run_id, pipes, seconds, coins, run),
+				true,
+				false
+			)
+		if _mission_schema_mismatch(result):
 			if _mission_run_has_dive_facts(run):
-				push_warning("[missions] record_unlimited_mission_run has no 12-argument form; run %s stayed pending so its Deep Dive fields were not dropped" % run_id)
+				push_warning("[missions] recorder is missing event or Deep Dive arguments; run %s stayed pending so those fields were not dropped" % run_id)
 				mission_note = "error"
 				record_error = true
 				continue

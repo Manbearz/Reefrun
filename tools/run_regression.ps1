@@ -13,6 +13,11 @@ if (-not (Test-Path (Join-Path $root "project.godot"))) {
 }
 $outDir = Join-Path $root "tools\output\regression"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$projectFile = Join-Path $root "project.godot"
+$projectSnapshot = Join-Path $outDir "project.godot.snapshot"
+Copy-Item $projectFile $projectSnapshot -Force
+$projectHash = (Get-FileHash $projectSnapshot -Algorithm SHA256).Hash
+$projectMutations = 0
 $tests = Get-ChildItem (Join-Path $root "tools\test_*.gd") | Sort-Object Name
 $summary = New-Object System.Collections.Generic.List[string]
 $failed = 0
@@ -36,6 +41,16 @@ foreach ($test in $tests) {
     $psi.EnvironmentVariables["APPDATA"] = $app
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $app
     $psi.EnvironmentVariables["REEFRUN_SEAL_NETWORK"] = "1"
+    if ((Get-FileHash $projectFile -Algorithm SHA256).Hash -ne $projectHash) {
+        Copy-Item $projectSnapshot $projectFile -Force
+        $projectMutations++
+        Write-Host "restored project.godot before $name"
+    }
+    # Godot's ProjectSettings.save() rewrites project.godot and drops any
+    # value that matches an engine default, including physics_ticks_per_second=60.
+    # Tests may load editor code, so the file stays read-only until the process ends.
+    attrib +R $projectFile | Out-Null
+    try {
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
     [void]$proc.Start()
@@ -77,11 +92,24 @@ foreach ($test in $tests) {
     $summary.Add($line)
     Write-Host $line
     $proc.Dispose()
+    } finally {
+        attrib -R $projectFile | Out-Null
+        if ((Get-FileHash $projectFile -Algorithm SHA256).Hash -ne $projectHash) {
+            Copy-Item $projectSnapshot $projectFile -Force
+            $projectMutations++
+            Write-Host "restored project.godot after $name"
+        }
+    }
     Remove-Item -Recurse -Force $app -ErrorAction SilentlyContinue
 }
 
-$head = "passed=$passed failed=$failed timeouts=$timedOut scripts=$($tests.Count)"
+attrib -R $projectFile | Out-Null
+if ((Get-FileHash $projectFile -Algorithm SHA256).Hash -ne $projectHash) {
+    Copy-Item $projectSnapshot $projectFile -Force
+    $projectMutations++
+}
+$head = "passed=$passed failed=$failed timeouts=$timedOut scripts=$($tests.Count) project_mutations=$projectMutations"
 Set-Content -Path (Join-Path $outDir "summary.txt") -Value (($head + "`n") + ($summary -join "`n")) -Encoding utf8
 Write-Host $head
-if ($failed -gt 0 -or $timedOut -gt 0) { exit 1 }
+if ($failed -gt 0 -or $timedOut -gt 0 -or $projectMutations -gt 0) { exit 1 }
 exit 0

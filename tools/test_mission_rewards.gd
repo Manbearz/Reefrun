@@ -195,6 +195,7 @@ func _reset_client(backend) -> void:
 	mock.stall_board_once = false
 	mock.release_stall = false
 	mock.legacy_only = false
+	mock.dive_only = false
 	mock.bad_json = false
 
 
@@ -269,7 +270,7 @@ func _all_enabled_achievable() -> String:
 			return missing
 		for run in runs:
 			var dive: Dictionary = run
-			if not Missions.accept_run(int(run.pipes), int(run.seconds), int(run.coins), int(dive.get("dives_entered", 0))):
+			if not Missions.accept_run(int(run.pipes), int(run.seconds), int(run.coins), int(dive.get("dives_entered", 0)), dive):
 				return "rejected run id=%s" % mission.get("id", 0)
 			if not Missions.accept_dive(int(run.pipes), dive):
 				return "rejected dive id=%s" % mission.get("id", 0)
@@ -352,6 +353,76 @@ func _plan(mission: Dictionary) -> Array:
 			runs.append(_dive_run(30, 50, 1, 0, 0, 0, 0, 0, goal, 0))
 		"mines_total":
 			runs.append(_dive_run(30, 50, 1, 0, 0, 0, 0, 0, goal, goal))
+		"sharks_dodged":
+			runs.append(_event_run(40, 70, {"sharks_started": 1, "sharks_dodged": goal}))
+		"harpoons_dodged":
+			runs.append(_event_run(40, 70, {"harpoons_started": 1, "harpoons_dodged": goal}))
+		"rocks_passed":
+			runs.append(_dive_run(30, 50, 1, 0, 0, 0, 0, 0, goal, 0))
+		"coral_seconds":
+			var left_coral := goal
+			while left_coral > 0:
+				var slice := mini(20, left_coral)
+				runs.append(_event_run(40, 70, {"corals_started": 1, "coral_seconds": slice}))
+				left_coral -= slice
+		"shark_coins":
+			runs.append(_event_run(40, 70, {"sharks_started": 1, "shark_coins": goal}, goal))
+		"coral_coins":
+			runs.append(_event_run(40, 70, {"corals_started": 1, "coral_coins": goal}, goal))
+		"dive_coins":
+			var dive_coins := _dive_run(30, 50, 1, 0, 0, 0, 0, 0, 0, 0, goal)
+			dive_coins["dive_coins"] = goal
+			runs.append(dive_coins)
+		"harpoon_coins":
+			runs.append(_event_run(40, 70, {"harpoons_started": 1, "harpoon_coins": goal}, goal))
+		"sharks_completed":
+			for _i in goal:
+				runs.append(_event_run(40, 70, {"sharks_started": 1, "sharks_completed": 1}))
+		"corals_completed":
+			for _i in goal:
+				runs.append(_event_run(40, 70, {"corals_started": 1, "corals_completed": 1}))
+		"harpoons_completed":
+			for _i in goal:
+				runs.append(_event_run(40, 70, {"harpoons_started": 1, "harpoons_completed": 1}))
+		"events_completed":
+			var left_events := goal
+			while left_events > 0:
+				runs.append(_event_run(40, 70, {"sharks_started": 1, "sharks_completed": 1}))
+				left_events -= 1
+		"events_variety":
+			var kinds := [
+				{"harpoons_started": 1, "harpoons_completed": 1},
+				{"dives_entered": 1, "dives_completed": 1, "dive_seconds": 10},
+				{"sharks_started": 1, "sharks_completed": 1},
+				{"corals_started": 1, "corals_completed": 1},
+			]
+			for i in goal:
+				var facts: Dictionary = kinds[i]
+				if int(facts.get("dives_entered", 0)) > 0:
+					var dive_kind := _dive_run(30, 50, 1, 1, 10, 0, 0, 0, 0)
+					runs.append(dive_kind)
+				else:
+					runs.append(_event_run(40, 70, facts))
+		"events_run_kinds":
+			var one := _event_run(80, 120, {
+				"harpoons_started": 1,
+				"harpoons_completed": 1,
+				"sharks_started": 1,
+				"sharks_completed": 1,
+				"corals_started": 1,
+				"corals_completed": 1,
+			})
+			if goal >= 2:
+				one["dives_entered"] = 1
+				one["dives_completed"] = 1
+				one["dive_seconds"] = 10
+			if goal < 4:
+				one["corals_started"] = 0
+				one["corals_completed"] = 0
+			if goal < 3:
+				one["sharks_started"] = 0
+				one["sharks_completed"] = 0
+			runs.append(_stamp_events(one))
 		_:
 			return []
 	return runs
@@ -411,6 +482,29 @@ func _dive_run(pipes: int, seconds: int, entered: int, completed: int, dive_seco
 	}
 
 
+func _stamp_events(run: Dictionary) -> Dictionary:
+	var mask := 0
+	if int(run.get("harpoons_completed", 0)) > 0:
+		mask |= Missions.EVENT_HARPOON
+	if int(run.get("dives_completed", 0)) > 0:
+		mask |= Missions.EVENT_DIVE
+	if int(run.get("sharks_completed", 0)) > 0:
+		mask |= Missions.EVENT_SHARK
+	if int(run.get("corals_completed", 0)) > 0:
+		mask |= Missions.EVENT_CORAL
+	run["events_mask"] = mask
+	run["events_completed"] = int(run.get("harpoons_completed", 0)) + int(run.get("dives_completed", 0)) + int(run.get("sharks_completed", 0)) + int(run.get("corals_completed", 0))
+	run["events_run_kinds"] = Missions.event_kind_count(mask)
+	return run
+
+
+func _event_run(pipes: int, seconds: int, facts: Dictionary, coins: int = 0) -> Dictionary:
+	var run := _dive_run(pipes, seconds, int(facts.get("dives_entered", 0)), int(facts.get("dives_completed", 0)), int(facts.get("dive_seconds", 0)), 0, 0, 0, 0, 0, coins)
+	for key in facts.keys():
+		run[key] = facts[key]
+	return _stamp_events(run)
+
+
 func _fold(runs: Array) -> Dictionary:
 	var stats := {
 		"pipes_total": 0,
@@ -430,6 +524,22 @@ func _fold(runs: Array) -> Dictionary:
 		"obstacles_dodged": 0,
 		"best_obstacles": 0,
 		"mines_passed": 0,
+		"sharks_dodged": 0,
+		"harpoons_dodged": 0,
+		"rocks_passed": 0,
+		"coral_seconds": 0,
+		"shark_coins": 0,
+		"coral_coins": 0,
+		"dive_coins": 0,
+		"harpoon_coins": 0,
+		"sharks_completed": 0,
+		"corals_completed": 0,
+		"harpoons_completed": 0,
+		"events_completed": 0,
+		"events_mask": 0,
+		"events_variety": 0,
+		"events_run_kinds": 0,
+		"best_event_kinds": 0,
 	}
 	for run in runs:
 		stats.pipes_total += int(run.pipes)
@@ -450,18 +560,52 @@ func _fold(runs: Array) -> Dictionary:
 		stats.obstacles_dodged += int(run.obstacles)
 		stats.best_obstacles = maxi(int(stats.best_obstacles), int(run.obstacles))
 		stats.mines_passed += int(run.mines)
+		stats.rocks_passed += int(run.get("rocks_passed", run.obstacles))
+		stats.sharks_dodged += int(run.get("sharks_dodged", 0))
+		stats.harpoons_dodged += int(run.get("harpoons_dodged", 0))
+		stats.coral_seconds += int(run.get("coral_seconds", 0))
+		stats.shark_coins += int(run.get("shark_coins", 0))
+		stats.coral_coins += int(run.get("coral_coins", 0))
+		stats.dive_coins += int(run.get("dive_coins", 0))
+		stats.harpoon_coins += int(run.get("harpoon_coins", 0))
+		stats.sharks_completed += int(run.get("sharks_completed", 0))
+		stats.corals_completed += int(run.get("corals_completed", 0))
+		stats.harpoons_completed += int(run.get("harpoons_completed", 0))
+		var mask := 0
+		if int(run.get("harpoons_completed", 0)) > 0:
+			mask |= Missions.EVENT_HARPOON
+		if int(run.dives_completed) > 0:
+			mask |= Missions.EVENT_DIVE
+		if int(run.get("sharks_completed", 0)) > 0:
+			mask |= Missions.EVENT_SHARK
+		if int(run.get("corals_completed", 0)) > 0:
+			mask |= Missions.EVENT_CORAL
+		stats.events_mask = int(stats.events_mask) | mask
+		stats.events_completed = int(stats.sharks_completed) + int(stats.harpoons_completed) + int(stats.corals_completed) + int(stats.dives_completed)
+		stats.events_variety = Missions.event_kind_count(int(stats.events_mask))
+		stats.best_event_kinds = maxi(int(stats.best_event_kinds), Missions.event_kind_count(mask))
+		stats.events_run_kinds = int(stats.best_event_kinds)
 	return stats
 
 
 func _test_progress(backend) -> void:
 	_reset_client(backend)
+	mock.clear_player(PLAYER_A)
 	mock.zone = "eastern"
 	mock.now_unix = Daily.unix_utc(2026, 10, 20, 18, 0, 0)
 	mock.force_today(1, 24, 78)
 	var session = _gs()
 	session.match_mode = session.MODE_DAILY
 	session.remember_mission_run("daily-run-1", 20, 30, 0)
-	_check("progress_daily_ignored", session.pending_mission_runs.is_empty())
+	await _await_flush(backend)
+	var daily_easy := _slot(session.mission_board, "easy")
+	_check("progress_daily_recorded", mock.run_count(PLAYER_A) == 1 and int(daily_easy.get("progress", 0)) == 20 and bool(daily_easy.get("complete", false)), str(daily_easy.get("progress", "")))
+	_reset_client(backend)
+	mock.clear_player(PLAYER_A)
+	mock.zone = "eastern"
+	mock.now_unix = Daily.unix_utc(2026, 10, 20, 18, 0, 0)
+	mock.force_today(1, 24, 78)
+	session = _gs()
 	session.match_mode = session.MODE_UNLIMITED
 	session.practice_daily = true
 	session.remember_mission_run("practice-run-1", 20, 30, 0)
@@ -873,11 +1017,14 @@ func _test_rpc_compatibility(backend) -> void:
 			plain_bodies.append(str(item.get("body", "")))
 	_check(
 		"rpc_plain_fallback_keeps_run_id",
-		plain_bodies.size() == 2
-		and plain_bodies[0].contains("p_dives_entered")
+		plain_bodies.size() == 3
+		and plain_bodies[0].contains("p_sharks_started")
 		and plain_bodies[0].contains("plain-run-01")
-		and not plain_bodies[1].contains("p_dives_entered")
+		and plain_bodies[1].contains("p_dives_entered")
+		and not plain_bodies[1].contains("p_sharks_started")
 		and plain_bodies[1].contains("plain-run-01")
+		and not plain_bodies[2].contains("p_dives_entered")
+		and plain_bodies[2].contains("plain-run-01")
 		and session.pending_mission_runs.is_empty()
 		and mock.run_count(PLAYER_A) == 1
 	)
@@ -927,6 +1074,48 @@ func _test_rpc_compatibility(backend) -> void:
 		and int(stats.get("dives_entered", 0)) == 1
 		and int(stats.get("obstacles_dodged", 0)) == 3
 	)
+	_reset_client(backend)
+	mock.clear_player(PLAYER_A)
+	mock.force_today(1, 16, 31)
+	mock.dive_only = true
+	var event_run := {
+		"dives_entered": 1,
+		"dives_completed": 1,
+		"dive_seconds": 10,
+		"lane_changes": 2,
+		"lanes_left": 1,
+		"lanes_right": 1,
+		"obstacles": 3,
+		"mines": 1,
+		"harpoons_started": 1,
+		"harpoons_completed": 1,
+		"harpoons_dodged": 4,
+		"harpoon_coins": 1,
+		"events_completed": 2,
+		"events_mask": 3,
+		"events_run_kinds": 2,
+	}
+	session.remember_mission_run("event-run-01", 40, 80, 4, event_run)
+	await _await_flush(backend)
+	var event_bodies: Array = []
+	for item in mock.requests:
+		if str(item.get("url", "")).contains("record_unlimited_mission_run"):
+			event_bodies.append(str(item.get("body", "")))
+	stats = mock.progress.get("%s|%s" % [PLAYER_A, mock.today()], {})
+	_check(
+		"rpc_event_mismatch_keeps_dive_progress",
+		event_bodies.size() == 2
+		and event_bodies[0].contains("p_sharks_started")
+		and event_bodies[0].contains("event-run-01")
+		and event_bodies[1].contains("p_dives_entered")
+		and not event_bodies[1].contains("p_sharks_started")
+		and event_bodies[1].contains("event-run-01")
+		and session.pending_mission_runs.is_empty()
+		and mock.run_count(PLAYER_A) == 1
+		and int(stats.get("dives_entered", 0)) == 1
+		and int(stats.get("obstacles_dodged", 0)) == 3
+	)
+	mock.dive_only = false
 	_reset_client(backend)
 	mock.clear_player(PLAYER_A)
 	mock.force_today(1, 16, 31)
@@ -1286,6 +1475,7 @@ class MissionMock extends RefCounted:
 	var stalled := false
 	var release_stall := false
 	var legacy_only := false
+	var dive_only := false
 	var bad_json := false
 	var claim_hits := 0
 
@@ -1438,7 +1628,7 @@ class MissionMock extends RefCounted:
 				slot = str(parsed.get("p_slot", ""))
 			return _ok(_claim(uid, slot))
 		if url.contains("record_unlimited_mission_run"):
-			if legacy_only and body.contains("p_dives_entered"):
+			if (legacy_only and body.contains("p_dives_entered")) or (dive_only and body.contains("p_sharks_started")):
 				return {"ok": false, "status": 404, "data": {"code": "PGRST202", "message": "Could not find the function"}, "error": "http_404", "godot_http_result": HTTPRequest.RESULT_SUCCESS}
 			var parsed_run: Variant = JSON.parse_string(body)
 			if typeof(parsed_run) != TYPE_DICTIONARY:

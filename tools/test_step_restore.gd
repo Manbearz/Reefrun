@@ -222,11 +222,15 @@ func _specials() -> bool:
 					if state == GameplayEvents.State.NORMAL:
 						cycles += 1
 				last_state = state
+			game._step_coral_prepare()
+			events.set_coral_ready(game._coral_prepare_ready())
 			events.set_corridor_clear(game._corridor_clear())
+			game._step_shark_prepare()
 			events.tick(DT)
 			if game._harpoon_live():
 				game._tick_harpoons(DT)
 			game._sync_events()
+			game._tick_special_fields(DT)
 			diving = events.blocks_swim()
 		if not diving:
 			var before := float(game.scroll)
@@ -240,7 +244,9 @@ func _specials() -> bool:
 		game._cull_pipes()
 		if diving:
 			game._update_dive_actor(DT)
-		elif game._scoring_open():
+		if events != null:
+			game._tick_dive_rings(DT)
+		if not diving and game._scoring_open():
 			game.player.alive = true
 			game._score_pipes()
 		if events == null:

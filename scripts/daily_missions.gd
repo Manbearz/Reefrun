@@ -38,8 +38,22 @@ static func mission_by_id(mission_id: int) -> Dictionary:
 	return {}
 
 
-static func should_report(mode: String, practice: bool) -> bool:
-	return mode == "unlimited" and not practice
+static func should_report(mode: String, practice: bool, diagnostic: bool = false) -> bool:
+	if practice or diagnostic:
+		return false
+	return mode == "unlimited" or mode == "daily"
+
+
+const EVENT_HARPOON := 1
+const EVENT_DIVE := 2
+const EVENT_SHARK := 4
+const EVENT_CORAL := 8
+const EVENT_FACT_KEYS := [
+	"sharks_started", "sharks_completed", "sharks_dodged", "shark_coins",
+	"harpoons_started", "harpoons_completed", "harpoons_dodged", "harpoon_coins",
+	"corals_started", "corals_completed", "coral_seconds", "coral_coins",
+	"dive_coins", "events_completed", "events_mask", "events_run_kinds",
+]
 
 
 static func gameplay_payload(picked_up: int, _ad_bonus: int) -> int:
@@ -52,29 +66,49 @@ static func scheduled_dives(pipes: int) -> int:
 	return 1 + int((pipes - 30) / 30.0)
 
 
-static func survival_limit(pipes: int, dives_entered: int) -> int:
+static func survival_limit(pipes: int, dives_entered: int, timed_events: int = 0) -> int:
 	# floor(1.8 + pipes * 1.5 + 12 + 12 * (pipes / 20))
 	# plus 28 seconds for each Deep Dive the run actually entered.
+	# Shark Attack, Coral Caverns, and a timed Harpoon volley each add 40 seconds.
 	var harpoon_slack: int = 12 * int(pipes / 20.0)
-	return int(floorf(1.8 + float(pipes) * 1.5 + 12.0 + float(harpoon_slack))) + 28 * dives_entered
+	return int(floorf(1.8 + float(pipes) * 1.5 + 12.0 + float(harpoon_slack))) + 28 * dives_entered + 40 * maxi(timed_events, 0)
 
 
-static func accept_run(pipes: int, seconds: int, coins: int, dives_entered: int = 0) -> bool:
+static func event_coins(facts: Dictionary) -> int:
+	return (
+		maxi(0, int(facts.get("shark_coins", 0)))
+		+ maxi(0, int(facts.get("coral_coins", 0)))
+		+ maxi(0, int(facts.get("dive_coins", 0)))
+		+ maxi(0, int(facts.get("harpoon_coins", 0)))
+	)
+
+
+static func timed_events(facts: Dictionary) -> int:
+	return (
+		maxi(0, int(facts.get("sharks_started", 0)))
+		+ maxi(0, int(facts.get("corals_started", 0)))
+		+ maxi(0, int(facts.get("harpoons_started", 0)))
+	)
+
+
+static func accept_run(pipes: int, seconds: int, coins: int, dives_entered: int = 0, facts: Dictionary = {}) -> bool:
 	if pipes < 0 or pipes > MAX_PIPES_PER_RUN:
 		return false
 	if seconds < 0 or seconds > MAX_SECONDS_PER_RUN:
 		return false
-	if coins < 0 or coins > int(pipes / 5.0):
+	var bonus_coins := event_coins(facts)
+	if coins < 0 or bonus_coins > coins or coins > int(pipes / 5.0) + bonus_coins:
 		return false
 	if pipes > 0 and seconds < pipes - 1:
 		return false
 	if dives_entered < 0 or dives_entered > scheduled_dives(pipes):
 		return false
-	if pipes < 80 and seconds > survival_limit(pipes, dives_entered):
+	var slack := timed_events(facts)
+	if pipes < 80 and seconds > survival_limit(pipes, dives_entered, slack):
 		return false
 	if pipes <= 80 and seconds > 1800:
 		return false
-	if pipes > 80 and seconds > survival_limit(pipes, dives_entered):
+	if pipes > 80 and seconds > survival_limit(pipes, dives_entered, slack):
 		return false
 	return true
 
@@ -118,6 +152,87 @@ static func accept_dive(pipes: int, dive: Dictionary) -> bool:
 		return false
 	if entered == 0 and (completed > 0 or dive_seconds > 0 or lanes > 0 or obstacles > 0):
 		return false
+	return accept_events(pipes, dive)
+
+
+static func event_kind_count(mask: int) -> int:
+	var count := 0
+	for bit in [EVENT_HARPOON, EVENT_DIVE, EVENT_SHARK, EVENT_CORAL]:
+		if mask & bit:
+			count += 1
+	return count
+
+
+static func accept_events(pipes: int, facts: Dictionary) -> bool:
+	var sharks_started := int(facts.get("sharks_started", 0))
+	var sharks_completed := int(facts.get("sharks_completed", 0))
+	var sharks_dodged := int(facts.get("sharks_dodged", 0))
+	var shark_coins := int(facts.get("shark_coins", 0))
+	var harpoons_started := int(facts.get("harpoons_started", 0))
+	var harpoons_completed := int(facts.get("harpoons_completed", 0))
+	var harpoons_dodged := int(facts.get("harpoons_dodged", 0))
+	var harpoon_coins := int(facts.get("harpoon_coins", 0))
+	var corals_started := int(facts.get("corals_started", 0))
+	var corals_completed := int(facts.get("corals_completed", 0))
+	var coral_seconds := int(facts.get("coral_seconds", 0))
+	var coral_coins := int(facts.get("coral_coins", 0))
+	var dive_coins := int(facts.get("dive_coins", 0))
+	var events_completed := int(facts.get("events_completed", 0))
+	var events_mask := int(facts.get("events_mask", 0))
+	var events_run_kinds := int(facts.get("events_run_kinds", 0))
+	var dives_entered := int(facts.get("dives_entered", 0))
+	var dives_completed := int(facts.get("dives_completed", 0))
+	var event_marked := false
+	for key in EVENT_FACT_KEYS:
+		if int(facts.get(key, 0)) != 0:
+			event_marked = true
+			break
+	# Older queued dive rows have no event fields. A new run always writes them.
+	if not event_marked:
+		return true
+	if (
+		sharks_started < 0 or sharks_completed < 0 or sharks_dodged < 0 or shark_coins < 0
+		or harpoons_started < 0 or harpoons_completed < 0 or harpoons_dodged < 0 or harpoon_coins < 0
+		or corals_started < 0 or corals_completed < 0 or coral_seconds < 0 or coral_coins < 0
+		or dive_coins < 0 or events_completed < 0 or events_mask < 0 or events_run_kinds < 0
+	):
+		return false
+	var started := sharks_started + harpoons_started + corals_started + dives_entered
+	if started > maxi(8, pipes + 4):
+		return false
+	if sharks_completed > sharks_started or harpoons_completed > harpoons_started or corals_completed > corals_started:
+		return false
+	if sharks_dodged > sharks_started * 80 or shark_coins > sharks_started * 36:
+		return false
+	if harpoons_dodged > harpoons_started * 120 or harpoon_coins > harpoons_started * 20:
+		return false
+	if coral_seconds > corals_started * 20 or coral_coins > corals_started * 28:
+		return false
+	if dive_coins > dives_entered * 20:
+		return false
+	if sharks_started == 0 and (sharks_completed > 0 or sharks_dodged > 0 or shark_coins > 0):
+		return false
+	if harpoons_started == 0 and (harpoons_completed > 0 or harpoons_dodged > 0 or harpoon_coins > 0):
+		return false
+	if corals_started == 0 and (corals_completed > 0 or coral_seconds > 0 or coral_coins > 0):
+		return false
+	if dives_entered == 0 and dive_coins > 0:
+		return false
+	var expect_mask := 0
+	if harpoons_completed > 0:
+		expect_mask |= EVENT_HARPOON
+	if dives_completed > 0:
+		expect_mask |= EVENT_DIVE
+	if sharks_completed > 0:
+		expect_mask |= EVENT_SHARK
+	if corals_completed > 0:
+		expect_mask |= EVENT_CORAL
+	if events_mask != expect_mask:
+		return false
+	if events_completed != sharks_completed + harpoons_completed + corals_completed + dives_completed:
+		return false
+	if events_run_kinds != event_kind_count(events_mask):
+		return false
 	return true
 
 
@@ -138,7 +253,7 @@ static func contains_run(rows: Array, run_id: String) -> bool:
 
 static func enqueue(pending: Array, run_id: String, pipes: int, seconds: int, coins: int, dive: Dictionary = {}, player_id: String = "", mission_date: String = "") -> Array:
 	var entered := int(dive.get("dives_entered", 0))
-	if not valid_run_id(run_id) or not accept_run(pipes, seconds, coins, entered) or not accept_dive(pipes, dive):
+	if not valid_run_id(run_id) or not accept_run(pipes, seconds, coins, entered, dive) or not accept_dive(pipes, dive):
 		return pending
 	if contains_run(pending, run_id):
 		return pending
@@ -160,6 +275,8 @@ static func enqueue(pending: Array, run_id: String, pipes: int, seconds: int, co
 		"obstacles": int(dive.get("obstacles", 0)),
 		"mines": int(dive.get("mines", 0)),
 	}
+	for key in EVENT_FACT_KEYS:
+		row[key] = int(dive.get(key, 0))
 	if player_id != "":
 		row["player_id"] = player_id
 	if mission_date != "":
@@ -290,6 +407,34 @@ static func evaluate(rule: String, goal: int, goal_b: int, stats: Dictionary) ->
 			progress = int(stats.get("best_obstacles", 0))
 		"mines_total":
 			progress = int(stats.get("mines_passed", 0))
+		"sharks_dodged":
+			progress = int(stats.get("sharks_dodged", 0))
+		"harpoons_dodged":
+			progress = int(stats.get("harpoons_dodged", 0))
+		"rocks_passed":
+			progress = int(stats.get("rocks_passed", stats.get("obstacles_dodged", 0)))
+		"coral_seconds":
+			progress = int(stats.get("coral_seconds", 0))
+		"shark_coins":
+			progress = int(stats.get("shark_coins", 0))
+		"coral_coins":
+			progress = int(stats.get("coral_coins", 0))
+		"dive_coins":
+			progress = int(stats.get("dive_coins", 0))
+		"harpoon_coins":
+			progress = int(stats.get("harpoon_coins", 0))
+		"sharks_completed":
+			progress = int(stats.get("sharks_completed", 0))
+		"corals_completed":
+			progress = int(stats.get("corals_completed", 0))
+		"harpoons_completed":
+			progress = int(stats.get("harpoons_completed", 0))
+		"events_completed":
+			progress = int(stats.get("events_completed", 0))
+		"events_variety":
+			progress = int(stats.get("events_variety", event_kind_count(int(stats.get("events_mask", 0)))))
+		"events_run_kinds":
+			progress = int(stats.get("events_run_kinds", stats.get("best_event_kinds", 0)))
 		_:
 			progress = 0
 	return {
@@ -506,6 +651,34 @@ static func short_label(mission: Dictionary) -> String:
 			return "%d %s One Run" % [goal, _plural("Dodge", goal)]
 		"mines_total":
 			return "Pass %d %s" % [goal, _plural("Mine", goal)]
+		"sharks_dodged":
+			return "Dodge %d %s" % [goal, _plural("Shark", goal)]
+		"harpoons_dodged":
+			return "Dodge %d %s" % [goal, _plural("Harpoon", goal)]
+		"rocks_passed":
+			return "Pass %d %s" % [goal, _plural("Rock", goal)]
+		"coral_seconds":
+			return "Caverns %d %s" % [goal, _plural("Second", goal)]
+		"shark_coins":
+			return "%d Shark %s" % [goal, _plural("Coin", goal)]
+		"coral_coins":
+			return "%d Cavern %s" % [goal, _plural("Coin", goal)]
+		"dive_coins":
+			return "%d Dive %s" % [goal, _plural("Coin", goal)]
+		"harpoon_coins":
+			return "%d Harpoon %s" % [goal, _plural("Coin", goal)]
+		"sharks_completed":
+			return "Finish %d Shark %s" % [goal, _plural("Attack", goal)]
+		"corals_completed":
+			return "Finish %d %s" % [goal, _plural("Cavern", goal)]
+		"harpoons_completed":
+			return "Finish %d Harpoon %s" % [goal, _plural("Volley", goal)]
+		"events_completed":
+			return "Finish %d %s" % [goal, _plural("Event", goal)]
+		"events_variety":
+			return "%d Different %s" % [goal, _plural("Event", goal)]
+		"events_run_kinds":
+			return "%d Events One Run" % goal
 		_:
 			return _strip_period(stored)
 
@@ -558,8 +731,12 @@ static func icon_kind(mission_id: int, description: String = "") -> String:
 			return "medal"
 		"dive_enter", "dive_complete", "dive_one_run":
 			return "fish"
-		"dive_time":
+		"dive_time", "coral_time":
 			return "stopwatch"
+		"shark_coins", "coral_coins", "dive_coins", "harpoon_coins":
+			return "coin"
+		"shark_complete", "coral_complete", "harpoon_complete", "event_count", "event_variety", "event_one_run":
+			return "fish"
 		_:
 			if lower.contains("second"):
 				return "stopwatch"
@@ -593,6 +770,20 @@ const RULE_ICONS := {
 	"obstacles_best": "dodge_obstacles",
 	"mines_total": "mine",
 	"dives_best": "survive_without_hitting",
+	"sharks_dodged": "dodge_obstacles",
+	"harpoons_dodged": "dodge_obstacles",
+	"rocks_passed": "dodge_obstacles",
+	"coral_seconds": "survive_x_seconds",
+	"shark_coins": "collect_x_coins",
+	"coral_coins": "collect_x_coins",
+	"dive_coins": "collect_x_coins",
+	"harpoon_coins": "collect_x_coins",
+	"sharks_completed": "complete_runs",
+	"corals_completed": "complete_runs",
+	"harpoons_completed": "complete_runs",
+	"events_completed": "complete_runs",
+	"events_variety": "complete_runs",
+	"events_run_kinds": "complete_runs",
 }
 
 static var _icon_textures: Dictionary = {}
@@ -775,6 +966,47 @@ static func _build_catalog() -> Array:
 		_m(88, "hard", "dive_enter", "Frequent Diver: enter 6 dives.", 20, "dives_entered", 6, 0, true),
 		_m(89, "hard", "dive_dodge", "Full Course: dodge 18 obstacles in one run.", 20, "obstacles_best", 18, 0, true),
 		_m(90, "hard", "dive_enter", "Five Down: enter 5 dives.", 20, "dives_entered", 5, 0, true),
+		_m(91, "easy", "shark_dodge", "Dodge 4 sharks.", 5, "sharks_dodged", 4, 0, true),
+		_m(92, "easy", "harpoon_dodge", "Dodge 6 harpoons.", 5, "harpoons_dodged", 6, 0, true),
+		_m(93, "easy", "dive_rocks", "Pass 6 Deep Dive rocks.", 5, "rocks_passed", 6, 0, true),
+		_m(94, "easy", "coral_time", "Survive 8 seconds in Coral Caverns.", 5, "coral_seconds", 8, 0, true),
+		_m(95, "easy", "shark_coins", "Collect 2 coins in Shark Attack.", 5, "shark_coins", 2, 0, true),
+		_m(96, "easy", "coral_coins", "Collect 3 coins in Coral Caverns.", 5, "coral_coins", 3, 0, true),
+		_m(97, "easy", "dive_coins", "Collect 2 coins in a Deep Dive.", 5, "dive_coins", 2, 0, true),
+		_m(98, "easy", "harpoon_coins", "Collect 2 coins during Harpoon.", 5, "harpoon_coins", 2, 0, true),
+		_m(99, "easy", "shark_complete", "Survive a Shark Attack.", 5, "sharks_completed", 1, 0, true),
+		_m(100, "easy", "coral_complete", "Survive Coral Caverns.", 5, "corals_completed", 1, 0, true),
+		_m(101, "easy", "harpoon_complete", "Survive a Harpoon volley.", 5, "harpoons_completed", 1, 0, true),
+		_m(102, "easy", "event_count", "Complete 3 events.", 5, "events_completed", 3, 0, true),
+		_m(103, "easy", "event_variety", "Complete 2 different events.", 5, "events_variety", 2, 0, true),
+		_m(104, "medium", "shark_dodge", "Dodge 12 sharks.", 10, "sharks_dodged", 12, 0, true),
+		_m(105, "medium", "harpoon_dodge", "Dodge 18 harpoons.", 10, "harpoons_dodged", 18, 0, true),
+		_m(106, "medium", "dive_rocks", "Pass 16 Deep Dive rocks.", 10, "rocks_passed", 16, 0, true),
+		_m(107, "medium", "coral_time", "Survive 20 seconds in Coral Caverns.", 10, "coral_seconds", 20, 0, true),
+		_m(108, "medium", "shark_coins", "Collect 6 coins in Shark Attack.", 10, "shark_coins", 6, 0, true),
+		_m(109, "medium", "coral_coins", "Collect 8 coins in Coral Caverns.", 10, "coral_coins", 8, 0, true),
+		_m(110, "medium", "dive_coins", "Collect 6 coins in Deep Dives.", 10, "dive_coins", 6, 0, true),
+		_m(111, "medium", "harpoon_coins", "Collect 6 coins during Harpoon.", 10, "harpoon_coins", 6, 0, true),
+		_m(112, "medium", "shark_complete", "Survive 2 Shark Attacks.", 10, "sharks_completed", 2, 0, true),
+		_m(113, "medium", "coral_complete", "Survive Coral Caverns twice.", 10, "corals_completed", 2, 0, true),
+		_m(114, "medium", "harpoon_complete", "Survive 3 Harpoon volleys.", 10, "harpoons_completed", 3, 0, true),
+		_m(115, "medium", "event_count", "Complete 8 events.", 10, "events_completed", 8, 0, true),
+		_m(116, "medium", "event_variety", "Complete 3 different events.", 10, "events_variety", 3, 0, true),
+		_m(117, "medium", "event_one_run", "Complete 2 different events in one run.", 10, "events_run_kinds", 2, 0, true),
+		_m(118, "hard", "shark_dodge", "Dodge 24 sharks.", 20, "sharks_dodged", 24, 0, true),
+		_m(119, "hard", "harpoon_dodge", "Dodge 36 harpoons.", 20, "harpoons_dodged", 36, 0, true),
+		_m(120, "hard", "dive_rocks", "Pass 36 Deep Dive rocks.", 20, "rocks_passed", 36, 0, true),
+		_m(121, "hard", "coral_time", "Survive 40 seconds in Coral Caverns.", 20, "coral_seconds", 40, 0, true),
+		_m(122, "hard", "shark_coins", "Collect 12 coins in Shark Attack.", 20, "shark_coins", 12, 0, true),
+		_m(123, "hard", "coral_coins", "Collect 16 coins in Coral Caverns.", 20, "coral_coins", 16, 0, true),
+		_m(124, "hard", "dive_coins", "Collect 12 coins in Deep Dives.", 20, "dive_coins", 12, 0, true),
+		_m(125, "hard", "harpoon_coins", "Collect 12 coins during Harpoon.", 20, "harpoon_coins", 12, 0, true),
+		_m(126, "hard", "shark_complete", "Survive 4 Shark Attacks.", 20, "sharks_completed", 4, 0, true),
+		_m(127, "hard", "coral_complete", "Survive Coral Caverns 4 times.", 20, "corals_completed", 4, 0, true),
+		_m(128, "hard", "harpoon_complete", "Survive 6 Harpoon volleys.", 20, "harpoons_completed", 6, 0, true),
+		_m(129, "hard", "event_count", "Complete 16 events.", 20, "events_completed", 16, 0, true),
+		_m(130, "hard", "event_variety", "Complete all four different events.", 20, "events_variety", 4, 0, true),
+		_m(131, "hard", "event_one_run", "Complete all four events in one run.", 20, "events_run_kinds", 4, 0, true),
 	]
 
 

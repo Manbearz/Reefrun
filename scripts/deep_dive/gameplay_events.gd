@@ -6,7 +6,25 @@ signal state_changed(previous: int, current: int)
 # One special event at a time. Ranked Daily and Unlimited share this schedule.
 # A stage that never gets its start signal must not hold the pipes forever.
 const CORRIDOR_LIMIT := 12.0
-const HARPOON_LIMIT := 20.0
+# Failsafe only. Active harpoon play lasts EventRotation.HARPOON_ACTIVE, then
+# the shot already warned or flying still has to finish.
+const HARPOON_LIMIT := 28.0
+const SHARK_INTRO_SECS := 1.15
+# Open water after the last shark has left, before normal pipes return.
+const SHARK_CLEAR_SECS := 1.2
+const CORAL_INTRO_SECS := CoralCourse.APPROACH_SEC
+# The glide stays on through the exit funnel and the open water up to the exit
+# ring, then the hand-over back to tapping finishes. Pipes resume after the
+# same 1.15 seconds of recovery as before.
+const CORAL_RECOVERY_SECS := 1.15
+
+
+static func coral_tail_secs() -> float:
+	return CoralCourse.blend_out_end() - CoralCourse.ramp_out_start()
+
+
+static func coral_exit_secs() -> float:
+	return coral_tail_secs() + CORAL_RECOVERY_SECS
 
 enum State {
 	NORMAL,
@@ -20,6 +38,14 @@ enum State {
 	DIVE_TRANSITION_OUT,
 	RESUME_SWIMMING,
 	GAME_OVER,
+	SHARK_PENDING,
+	SHARK_INTRO,
+	SHARK_ACTIVE,
+	SHARK_CLEANUP,
+	CORAL_PENDING,
+	CORAL_INTRO,
+	CORAL_ACTIVE,
+	CORAL_EXIT,
 }
 
 var state: int = State.NORMAL
@@ -31,7 +57,16 @@ var dives_survived := 0
 var dive_obstacles_dodged := 0
 var dive_survival_time := 0.0
 var active_dive_time := 0.0
+var coral_time := 0.0
 var phase_time := 0.0
+var rotation_layout := EventRotation.LAYOUT_PRODUCTION
+var schedule_seed := 1
+var slot_index := 0
+var next_slot_pipe := EventRotation.SLOT_FIRST
+var slot_stride := EventRotation.SLOT_STRIDE
+var schedule_events := true
+var shark_number := 0
+var coral_number := 0
 var paused := false
 var token := 0
 var fired_log: PackedStringArray = PackedStringArray()
@@ -39,6 +74,8 @@ var fired_log: PackedStringArray = PackedStringArray()
 var _queue: PackedStringArray = PackedStringArray()
 var _consumed: Dictionary = {}
 var _corridor := false
+var _dive_approach := false
+var _coral_ready := false
 
 
 static func applies_to(mode: String, practice: bool) -> bool:
@@ -58,7 +95,16 @@ func reset() -> void:
 	dive_obstacles_dodged = 0
 	dive_survival_time = 0.0
 	active_dive_time = 0.0
+	coral_time = 0.0
 	phase_time = 0.0
+	rotation_layout = EventRotation.LAYOUT_PRODUCTION
+	schedule_seed = 1
+	slot_index = 0
+	next_slot_pipe = EventRotation.SLOT_FIRST
+	slot_stride = EventRotation.SLOT_STRIDE
+	schedule_events = true
+	shark_number = 0
+	coral_number = 0
 	paused = false
 	token = 0
 	fired_log = PackedStringArray()
@@ -74,12 +120,18 @@ func note_pipes_passed(count: int) -> void:
 		return
 	while pipes_passed < count:
 		pipes_passed += 1
-		if pipes_passed == next_harpoon_pipe:
-			_enqueue("harpoon", pipes_passed)
-			next_harpoon_pipe += DeepDiveConfig.HARPOON_PIPE_STRIDE
-		if pipes_passed == next_dive_pipe:
-			_enqueue("dive", pipes_passed)
-			next_dive_pipe += DeepDiveConfig.DIVE_PIPE_STRIDE
+		if rotation_layout >= EventRotation.LAYOUT_EVENTS and schedule_events:
+			if pipes_passed == next_slot_pipe:
+				_enqueue(EventRotation.kind_at(schedule_seed, slot_index), pipes_passed)
+				slot_index += 1
+				next_slot_pipe += slot_stride
+		else:
+			if pipes_passed == next_harpoon_pipe:
+				_enqueue("harpoon", pipes_passed)
+				next_harpoon_pipe += DeepDiveConfig.HARPOON_PIPE_STRIDE
+			if pipes_passed == next_dive_pipe:
+				_enqueue("dive", pipes_passed)
+				next_dive_pipe += DeepDiveConfig.DIVE_PIPE_STRIDE
 
 
 func set_paused(value: bool) -> void:
@@ -88,6 +140,10 @@ func set_paused(value: bool) -> void:
 
 func set_corridor_clear(clear: bool) -> void:
 	_corridor = clear
+
+
+func set_coral_ready(ready: bool) -> void:
+	_coral_ready = ready
 
 
 func notify_harpoon_phase(phase: int) -> void:
@@ -110,6 +166,32 @@ func notify_harpoon_finished() -> void:
 		return
 	phase_time = 0.0
 	_enter_state(State.HARPOON_CLEANUP)
+
+
+func notify_shark_finished() -> void:
+	if state != State.SHARK_ACTIVE:
+		return
+	phase_time = 0.0
+	_enter_state(State.SHARK_CLEANUP)
+
+
+func dive_approach_ready() -> bool:
+	return state == State.DIVE_PENDING and _dive_approach
+
+
+func notify_dive_entered() -> void:
+	if state != State.DIVE_PENDING:
+		return
+	phase_time = 0.0
+	active_dive_time = 0.0
+	_enter_state(State.DIVE_TRANSITION_IN)
+
+
+func notify_dive_exited() -> void:
+	if state != State.DEEP_DIVE:
+		return
+	phase_time = 0.0
+	_enter_state(State.DIVE_TRANSITION_OUT)
 
 
 func notify_death() -> void:
@@ -144,6 +226,10 @@ func pipes_allowed() -> bool:
 
 
 func suppresses_flap() -> bool:
+	return blocks_swim() or coral_controls()
+
+
+func blocks_swim() -> bool:
 	return (
 		state == State.DIVE_TRANSITION_IN
 		or state == State.DEEP_DIVE
@@ -151,8 +237,20 @@ func suppresses_flap() -> bool:
 	)
 
 
-func blocks_swim() -> bool:
-	return suppresses_flap()
+func coral_controls() -> bool:
+	if state == State.CORAL_INTRO or state == State.CORAL_ACTIVE:
+		return true
+	# The tail is still passing. After that the recovery is normal tapping,
+	# and pipes stay off until the exit ends.
+	return state == State.CORAL_EXIT and phase_time < coral_tail_secs()
+
+
+func coral_scrolling() -> bool:
+	return (
+		state == State.CORAL_INTRO
+		or state == State.CORAL_ACTIVE
+		or state == State.CORAL_EXIT
+	)
 
 
 func ghosts_frozen() -> bool:
@@ -160,7 +258,7 @@ func ghosts_frozen() -> bool:
 
 
 func scoring_allowed() -> bool:
-	return not blocks_swim() and state != State.GAME_OVER
+	return not blocks_swim() and not coral_controls() and state != State.GAME_OVER
 
 
 func steer_active() -> bool:
@@ -176,13 +274,7 @@ func intro_title_visible() -> bool:
 
 
 func intro_count() -> int:
-	if state != State.DIVE_TRANSITION_IN or phase_time < DeepDiveConfig.TRANSITION_IN:
-		return 0
-	var local := phase_time - DeepDiveConfig.TRANSITION_IN
-	var step := int(local / DeepDiveConfig.COUNTDOWN_STEP)
-	if step >= 3:
-		return 0
-	return 3 - step
+	return 0
 
 
 func survived_visible() -> bool:
@@ -233,6 +325,52 @@ func editor_arm_dive(level: int) -> bool:
 	_queue = PackedStringArray()
 	_consumed = {}
 	_enqueue("dive", pipe)
+	return true
+
+
+func use_rotation(seed: int, layout: int, stride: int = EventRotation.SLOT_STRIDE) -> void:
+	if layout < EventRotation.LAYOUT_EVENTS:
+		return
+	rotation_layout = layout
+	schedule_seed = seed if seed != 0 else 1
+	slot_stride = maxi(stride, 1)
+	slot_index = 0
+	next_slot_pipe = 2 if stride < EventRotation.SLOT_STRIDE else EventRotation.SLOT_FIRST
+	next_harpoon_pipe = 1000000
+	next_dive_pipe = 1000000
+	schedule_events = true
+
+
+func lab_begin(kind: String) -> bool:
+	if not EventLab.engaged() or state == State.GAME_OVER:
+		return false
+	if kind == "rotation":
+		use_rotation(schedule_seed, EventRotation.LAYOUT_EVENTS, 3)
+		var first := EventRotation.kind_at(schedule_seed, 0)
+		slot_index = 1
+		next_slot_pipe = 4
+		return _begin_lab_kind(first)
+	schedule_events = false
+	return _begin_lab_kind(kind)
+
+
+func _begin_lab_kind(kind: String) -> bool:
+	phase_time = 0.0
+	if kind == "harpoon":
+		_enter_state(State.HARPOON_PENDING)
+	elif kind == "dive":
+		dive_number = [0, 5, 10, 15][EventLab.difficulty]
+		dive_number += 1
+		_enter_state(State.DIVE_PENDING)
+	elif kind == "shark":
+		shark_number += 1
+		_enter_state(State.SHARK_INTRO)
+	elif kind == "coral":
+		coral_number += 1
+		coral_time = 0.0
+		_enter_state(State.CORAL_PENDING)
+	else:
+		return false
 	return true
 
 
@@ -290,6 +428,15 @@ func _try_start_queued() -> void:
 		dive_number += 1
 		phase_time = 0.0
 		_enter_state(State.DIVE_PENDING)
+	elif kind == "shark":
+		shark_number += 1
+		phase_time = 0.0
+		_enter_state(State.SHARK_PENDING)
+	elif kind == "coral":
+		coral_number += 1
+		coral_time = 0.0
+		phase_time = 0.0
+		_enter_state(State.CORAL_PENDING)
 
 
 func _advance(delta: float) -> void:
@@ -315,9 +462,15 @@ func _advance(delta: float) -> void:
 				_enter_state(State.NORMAL)
 		State.DIVE_PENDING:
 			if _corridor:
-				phase_time = 0.0
-				active_dive_time = 0.0
-				_enter_state(State.DIVE_TRANSITION_IN)
+				# The entrance ring is still swimming in. The dive starts when
+				# the fish crosses it.
+				if not _dive_approach:
+					_dive_approach = true
+					phase_time = 0.0
+				else:
+					phase_time += delta
+					if phase_time >= CORRIDOR_LIMIT:
+						recover_swim("deep dive entrance ring did not arrive")
 			else:
 				phase_time += delta
 				if phase_time >= CORRIDOR_LIMIT:
@@ -333,10 +486,14 @@ func _advance(delta: float) -> void:
 			var used := minf(delta, maxf(room, 0.0))
 			active_dive_time += used
 			dive_survival_time += used
-			if active_dive_time >= DeepDiveConfig.DURATION - 0.002:
+			if active_dive_time > DeepDiveConfig.DURATION:
 				active_dive_time = DeepDiveConfig.DURATION
-				phase_time = 0.0
-				_enter_state(State.DIVE_TRANSITION_OUT)
+			# The last rock and the exit ring finish the dive. A missing ring
+			# must not hold the swim forever.
+			if phase_time >= DeepDiveConfig.DURATION + 8.0:
+				recover_swim("deep dive exit ring did not arrive")
+			else:
+				phase_time += delta
 		State.DIVE_TRANSITION_OUT:
 			phase_time += delta
 			if phase_time >= DeepDiveConfig.TRANSITION_OUT:
@@ -346,6 +503,58 @@ func _advance(delta: float) -> void:
 		State.RESUME_SWIMMING:
 			phase_time += delta
 			if phase_time >= DeepDiveConfig.RESUME_SECS:
+				phase_time = 0.0
+				_enter_state(State.NORMAL)
+		State.SHARK_PENDING:
+			if _corridor:
+				phase_time = 0.0
+				_enter_state(State.SHARK_INTRO)
+			else:
+				phase_time += delta
+				if phase_time >= CORRIDOR_LIMIT:
+					recover_swim("shark attack waited too long for a clear corridor")
+		State.SHARK_INTRO:
+			phase_time += delta
+			if phase_time >= SHARK_INTRO_SECS:
+				phase_time = 0.0
+				_enter_state(State.SHARK_ACTIVE)
+		State.SHARK_ACTIVE:
+			phase_time += delta
+			if phase_time >= EventRotation.SHARK_LIMIT:
+				recover_swim("shark attack did not finish")
+		State.SHARK_CLEANUP:
+			phase_time += delta
+			if phase_time >= SHARK_CLEAR_SECS:
+				phase_time = 0.0
+				_enter_state(State.NORMAL)
+		State.CORAL_PENDING:
+			if _corridor and _coral_ready:
+				phase_time = 0.0
+				coral_time = 0.0
+				_enter_state(State.CORAL_INTRO)
+			else:
+				phase_time += delta
+				# Building the cave is allowed to outlast a blocked corridor.
+				# The intro still waits until the meshes are ready.
+				if phase_time >= CORRIDOR_LIMIT and _coral_ready:
+					recover_swim("coral caverns waited too long for a clear corridor")
+		State.CORAL_INTRO:
+			phase_time += delta
+			if phase_time >= CORAL_INTRO_SECS:
+				phase_time = 0.0
+				coral_time = 0.0
+				_enter_state(State.CORAL_ACTIVE)
+		State.CORAL_ACTIVE:
+			var room := EventRotation.CORAL_DURATION - coral_time
+			var used := minf(delta, maxf(room, 0.0))
+			coral_time += used
+			if coral_time >= EventRotation.CORAL_DURATION - 0.002:
+				coral_time = EventRotation.CORAL_DURATION
+				phase_time = 0.0
+				_enter_state(State.CORAL_EXIT)
+		State.CORAL_EXIT:
+			phase_time += delta
+			if phase_time >= coral_exit_secs():
 				phase_time = 0.0
 				_enter_state(State.NORMAL)
 		_:

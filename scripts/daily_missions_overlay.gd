@@ -61,10 +61,11 @@ const BONUS_REWARD := Rect2(888, 944, 72, 44)
 const BONUS_CHECK := Rect2(830, 906, 108, 108)
 const BONUS_TITLE := Rect2(368, 914, 390, 36)
 const BONUS_COIN_COVER := Rect2(796, 902, 190, 128)
+# Match the painted lobby circles (~106–114px). Keep centers; only grow the holder.
 const ICONS := [
-	Rect2(218, 486, 80, 80),
-	Rect2(218, 630, 80, 80),
-	Rect2(218, 776, 80, 80),
+	Rect2(202, 470, 112, 112),
+	Rect2(202, 614, 112, 112),
+	Rect2(202, 760, 112, 112),
 ]
 const STATUS := [
 	Rect2(379, 963, 48, 48),
@@ -84,9 +85,9 @@ const SCREEN_WATER := Color8(2, 16, 40)
 const COIN_ICON := "res://assets/ui/mission_icons/collect_coins.png"
 # Name band between the icon and the coin. Taller than the old caption so one short line reads large.
 const SCREEN_DESC := [
-	Rect2(220, 684, 458, 76),
-	Rect2(220, 812, 458, 106),
-	Rect2(222, 968, 456, 108),
+	Rect2(239, 684, 455, 76),
+	Rect2(239, 812, 444, 106),
+	Rect2(241, 968, 438, 108),
 ]
 # Interior of the painted capsule, after the baked green fill was removed.
 const SCREEN_TRACK := [
@@ -152,19 +153,16 @@ const SCREEN_STATUS := [
 	Rect2(555, 1227, 50, 50),
 ]
 const SCREEN_BONUS_COIN := Rect2(0, 0, 0, 0)
+# Match the painted menu circles (~120–126px). Keep centers; only grow the holder.
 const SCREEN_ICONS := [
-	Rect2(131, 716, 80, 80),
-	Rect2(131, 868, 80, 80),
-	Rect2(133, 1026, 80, 80),
+	Rect2(109, 694, 124, 124),
+	Rect2(109, 846, 124, 124),
+	Rect2(111, 1004, 124, 124),
 ]
-# Extra scale inside the painted circle. The circle itself stays 80px.
-# The trophy is a little smaller than the others so its handles keep a gap.
-const SCREEN_ICON_SCALE := {
-	"collect_x_coins.png": 1.25,
-	"collect_coins.png": 1.25,
-	"pipes.png": 1.25,
-	"high_score.png": 1.20,
-}
+# Icon artwork inside the painted circle. Circles/layout stay fixed; holders
+# match the painted rim so fill % is relative to the visible circle interior.
+# One fill for every mission so lobby and menu icons read the same size.
+const CIRCLE_ICON_FILL := 0.81
 const SCREEN_BACK := Rect2(200, 1418, 540, 168)
 # Bottom of the blue mission card, and the painted top of the Back button.
 const SCREEN_CARD_BOTTOM := 1328.0
@@ -1025,8 +1023,7 @@ func _set_icon(index: int, mission_id: int) -> void:
 	icon.position = Vector2.ZERO
 	icon.size = holder.size
 	var picture := DailyMissions.icon_texture(mission_id)
-	var scale := screen_icon_scale(picture) if _screen else 1.0
-	icon.show_icon(picture, true, scale)
+	icon.show_icon(picture, true, CIRCLE_ICON_FILL)
 	holder.add_child(icon)
 
 
@@ -1795,39 +1792,130 @@ class _RewardMark extends Control:
 			draw_circle(dot, radius * 0.14, Color8(214, 246, 255))
 
 
-static func screen_icon_scale(texture: Texture2D) -> float:
-	if texture == null:
-		return 1.0
-	return float(SCREEN_ICON_SCALE.get(texture.resource_path.get_file(), 1.0))
+static func circle_icon_fill() -> float:
+	return CIRCLE_ICON_FILL
 
 
 class _MissionIcon extends Control:
 	var texture: Texture2D
 	var _circular := false
-	var _screen_scale := 1.0
+	var _fill := 1.0
+	var _masked: Texture2D
+	var _masked_for := Vector2.ZERO
+	var _opaque := Rect2i()
+	var _opaque_ready := false
 
-	func show_icon(next: Texture2D, circular: bool, screen_scale := 1.0) -> void:
+	func show_icon(next: Texture2D, circular: bool, fill := 1.0) -> void:
 		texture = next
 		_circular = circular
-		_screen_scale = screen_scale if circular else 1.0
+		if circular:
+			_fill = clampf(fill, 0.5, 0.95)
+		else:
+			_fill = 1.0
+		_masked = null
+		_masked_for = Vector2.ZERO
+		_opaque_ready = false
 		queue_redraw()
 
+	func _opaque_region() -> Rect2i:
+		if _opaque_ready:
+			return _opaque
+		_opaque_ready = true
+		_opaque = Rect2i()
+		if texture == null or texture.get_width() < 1 or texture.get_height() < 1:
+			return _opaque
+		var src := texture.get_image()
+		if src == null or src.is_empty():
+			_opaque = Rect2i(0, 0, texture.get_width(), texture.get_height())
+			return _opaque
+		if src.is_compressed():
+			src = src.duplicate()
+			src.decompress()
+		var min_x := src.get_width()
+		var min_y := src.get_height()
+		var max_x := -1
+		var max_y := -1
+		for y in src.get_height():
+			for x in src.get_width():
+				if src.get_pixel(x, y).a > 0.05:
+					min_x = mini(min_x, x)
+					min_y = mini(min_y, y)
+					max_x = maxi(max_x, x)
+					max_y = maxi(max_y, y)
+		if max_x < min_x or max_y < min_y:
+			_opaque = Rect2i(0, 0, src.get_width(), src.get_height())
+		else:
+			_opaque = Rect2i(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+		return _opaque
+
 	func content_rect() -> Rect2:
-		var pad := 0.14 if _circular else 0.12
-		var span := minf((1.0 - pad * 2.0) * _screen_scale, 1.0)
+		var span := _fill if _circular else (1.0 - 0.12 * 2.0)
 		var margin := (1.0 - span) * 0.5
 		var box := Rect2(size * margin, size * span)
 		if texture == null or texture.get_width() < 1 or texture.get_height() < 1:
 			return box
-		var source := Vector2(texture.get_width(), texture.get_height())
+		var region := _opaque_region()
+		var source := Vector2(maxi(region.size.x, 1), maxi(region.size.y, 1))
 		var fit := minf(box.size.x / source.x, box.size.y / source.y)
 		var drawn := source * fit
 		return Rect2(box.position + (box.size - drawn) * 0.5, drawn)
 
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_RESIZED:
+			_masked = null
+			_masked_for = Vector2.ZERO
+			queue_redraw()
+
+	func _circle_texture() -> Texture2D:
+		if texture == null or size.x < 1.0 or size.y < 1.0:
+			return null
+		if _masked != null and _masked_for == size:
+			return _masked
+		var drawn := content_rect()
+		if drawn.size.x < 1.0:
+			return null
+		var out_w := maxi(1, int(ceilf(size.x)))
+		var out_h := maxi(1, int(ceilf(size.y)))
+		var sheet := Image.create(out_w, out_h, false, Image.FORMAT_RGBA8)
+		sheet.fill(Color(0, 0, 0, 0))
+		var src := texture.get_image()
+		if src == null or src.is_empty():
+			return null
+		if src.is_compressed():
+			src = src.duplicate()
+			src.decompress()
+		var region := _opaque_region()
+		var cropped := src.get_region(region)
+		var icon_w := maxi(1, int(round(drawn.size.x)))
+		var icon_h := maxi(1, int(round(drawn.size.y)))
+		var scaled := cropped.duplicate()
+		scaled.resize(icon_w, icon_h, Image.INTERPOLATE_NEAREST)
+		var dest := Vector2i(int(round(drawn.position.x)), int(round(drawn.position.y)))
+		sheet.blit_rect(scaled, Rect2i(Vector2i.ZERO, Vector2i(icon_w, icon_h)), dest)
+		var center := Vector2(float(out_w), float(out_h)) * 0.5
+		var radius_sq := pow(minf(float(out_w), float(out_h)) * 0.5 - 0.5, 2.0)
+		for y in out_h:
+			for x in out_w:
+				var delta := Vector2(float(x) + 0.5, float(y) + 0.5) - center
+				if delta.length_squared() > radius_sq:
+					sheet.set_pixel(x, y, Color(0, 0, 0, 0))
+		_masked = ImageTexture.create_from_image(sheet)
+		_masked_for = size
+		return _masked
+
 	func _draw() -> void:
 		if not _circular:
 			draw_rect(Rect2(Vector2.ZERO, size), Color8(0, 64, 113), true)
-		var drawn := content_rect()
-		if texture == null or drawn.size.x < 1.0:
+		if texture == null:
 			return
-		draw_texture_rect(texture, drawn, false)
+		if not _circular:
+			var drawn := content_rect()
+			if drawn.size.x < 1.0:
+				return
+			var region := _opaque_region()
+			draw_texture_rect_region(texture, drawn, Rect2(region))
+			return
+		var masked := _circle_texture()
+		if masked == null:
+			return
+		draw_texture_rect(masked, Rect2(Vector2.ZERO, size), false)

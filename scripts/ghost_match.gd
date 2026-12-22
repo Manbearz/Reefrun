@@ -29,7 +29,7 @@ func fill_competitors(course_seed: int, layout: Array, local_player_id: String, 
 	var picked := collect_reals(course_seed, local_player_id, local_run_id, challenge_id)
 	var slot := 0
 	while picked.size() < RR.GHOST_COUNT:
-		picked.append(FallbackScript.make(course_seed, slot, layout, challenge_id))
+		picked.append(FallbackScript.make(course_seed, slot, layout, challenge_id, _fallback_layout(challenge_id)))
 		slot += 1
 	return picked
 
@@ -39,12 +39,27 @@ func fill_spread(tree: SceneTree, course_seed: int, layout: Array, local_player_
 	var slot := 0
 	var made := 0
 	while picked.size() < RR.GHOST_COUNT:
-		picked.append(FallbackScript.make(course_seed, slot, layout, challenge_id))
+		picked.append(FallbackScript.make(course_seed, slot, layout, challenge_id, _fallback_layout(challenge_id)))
 		slot += 1
 		made += 1
 		if made % 8 == 0 and tree != null:
 			await tree.process_frame
 	return picked
+
+
+func _fallback_layout(challenge_id: String) -> int:
+	if challenge_id == "":
+		return 0
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		return 0
+	var session := tree.root.get_node_or_null("/root/GameSession")
+	if session == null:
+		return 0
+	var live: Dictionary = session.current_challenge()
+	if str(live.get("challenge_id", "")) != challenge_id:
+		return 0
+	return int(live.get("dive_layout_version", live.get("layout_version", 0)))
 
 
 func collect_reals(course_seed: int, local_player_id: String, local_run_id: String = "", challenge_id: String = "") -> Array:
@@ -53,6 +68,14 @@ func collect_reals(course_seed: int, local_player_id: String, local_run_id: Stri
 	var challenge := {}
 	if challenge_id != "":
 		challenge = {"challenge_id": challenge_id, "course_seed": course_seed, "course_version": RR.COURSE_VERSION, "physics_version": RR.PHYSICS_VERSION}
+		var tree := Engine.get_main_loop() as SceneTree
+		if tree != null:
+			var session := tree.root.get_node_or_null("/root/GameSession")
+			if session != null:
+				var live: Dictionary = session.current_challenge()
+				if str(live.get("challenge_id", "")) == challenge_id:
+					challenge["dive_layout_version"] = int(live.get("dive_layout_version", 0))
+					challenge["layout_version"] = int(live.get("dive_layout_version", live.get("layout_version", 0)))
 	for run in _runs_from_repo(course_seed, challenge_id):
 		if not _accept_real(run, course_seed, local_player_id, local_run_id, seen, challenge):
 			continue
@@ -101,7 +124,12 @@ func _accept_real(run, course_seed: int, local_player_id: String, local_run_id: 
 		return false
 	if run.course_seed != course_seed:
 		return false
-	if run.course_version != RR.COURSE_VERSION or run.physics_version != RR.PHYSICS_VERSION:
+	if challenge.has("layout_version"):
+		var world_layout := int(challenge.get("layout_version", 0))
+		var world_course := int(challenge.get("course_version", RR.COURSE_VERSION))
+		if not run.matches_course(course_seed, world_course, world_layout, int(challenge.get("physics_version", RR.PHYSICS_VERSION))):
+			return false
+	elif run.course_version != RR.COURSE_VERSION or run.physics_version != RR.PHYSICS_VERSION:
 		return false
 	if not challenge.is_empty() and not DailyChallengeScript.ghost_compatible(run, challenge):
 		return false

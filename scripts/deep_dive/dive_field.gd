@@ -376,6 +376,29 @@ func next_gap_center() -> float:
 	return center
 
 
+func course_specs() -> Array[Dictionary]:
+	return _specs
+
+
+func last_travel() -> float:
+	if _specs.is_empty():
+		return 0.0
+	return float(_specs[_specs.size() - 1].get("travel", 0.0))
+
+
+func final_rock_passed() -> bool:
+	if _cursor < _specs.size():
+		return false
+	for obs in _live:
+		if obs != null and obs.active and not obs.passed:
+			return false
+	return true
+
+
+func course_scroll() -> float:
+	return _scroll
+
+
 func live_count() -> int:
 	return _live.size()
 

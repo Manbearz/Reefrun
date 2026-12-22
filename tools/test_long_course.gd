@@ -430,11 +430,15 @@ func _fast_forward(game, unlimited: bool, marks: Array[int], target: int, seed: 
 			game.player.position.y = RR.harpoon_lane_center(int(game._safe_lane))
 		_clock_harpoons(game, DT)
 		if events != null:
+			game._step_coral_prepare()
+			events.set_coral_ready(game._coral_prepare_ready())
 			events.set_corridor_clear(game._corridor_clear())
+			game._step_shark_prepare()
 			events.tick(DT)
 			if game._harpoon_live():
 				game._tick_harpoons(DT)
 			game._sync_events()
+			game._tick_special_fields(DT)
 			diving = events.blocks_swim()
 		if not diving:
 			game.scroll += RR.PIPE_SPEED * DT
@@ -448,7 +452,10 @@ func _fast_forward(game, unlimited: bool, marks: Array[int], target: int, seed: 
 			game._update_dive_actor(DT)
 			if game._dive_field:
 				peak_obstacles = maxi(peak_obstacles, game._dive_field.live_count())
-		elif game._scoring_open():
+		if events != null:
+			game._tick_dive_rings(DT)
+			diving = events.blocks_swim()
+		if not diving and game._scoring_open():
 			game._collect_coins()
 			game._score_pipes()
 		var score := int(game.score)
@@ -590,9 +597,25 @@ func _matches_grown(game, seed: int) -> bool:
 			push_error("[long-course] obstacle mismatch at %d" % i)
 			return false
 	var lanes: PackedInt32Array = grown["lanes"]
+	# Timed harpoon volleys can spend the precomputed lanes before the matching
+	# pipe chunk is appended. A refill then generates the next continuation
+	# lanes early. Those extra lanes still have to be the same seed sequence.
+	var lane_target := int(game.layout.size())
+	if int(game._harpoon_lane_cursor) > lane_target:
+		lane_target = int(game._harpoon_lane_cursor)
+		lanes = _grow(seed, lane_target)["lanes"]
 	if game._harpoon_lanes != lanes:
-		push_error("[long-course] harpoon lanes %d vs %d" % [game._harpoon_lanes.size(), lanes.size()])
+		push_error("[long-course] harpoon lanes %d vs %d cursor=%d layout=%d" % [
+			game._harpoon_lanes.size(), lanes.size(), int(game._harpoon_lane_cursor), game.layout.size(),
+		])
 		return false
+	if lanes.size() < grown["lanes"].size():
+		push_error("[long-course] harpoon lanes lost the grown prefix")
+		return false
+	for i in grown["lanes"].size():
+		if int(game._harpoon_lanes[i]) != int(grown["lanes"][i]):
+			push_error("[long-course] harpoon lane mismatch at %d" % i)
+			return false
 	return true
 
 

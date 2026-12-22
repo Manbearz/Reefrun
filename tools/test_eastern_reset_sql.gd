@@ -39,7 +39,9 @@ func _run() -> void:
 	_check("client_sends_dive_fields", client.contains("p_dives_entered") and client.contains("p_mines") and client.contains("legacy_record_body"))
 	_check("date_guard", sql.contains("Refusing Eastern daily reset"))
 	_check("client_accepts_long_runs", rules.contains("const MAX_PIPES_PER_RUN := 20000") and rules.contains("scheduled_dives"))
+	var event_sql := FileAccess.get_file_as_string("res://tools/supabase/daily_missions_events.sql")
 	_check("snapshot_scores_dive_rules", _snapshot_has_dive_rules(sql, rules))
+	_check("event_sql_scores_event_rules", _snapshot_has_event_rules(event_sql))
 	_check("snapshot_keeps_pipe_rules", sql.contains("when 'pipes_total'") and sql.contains("when 'survive_best'") and sql.contains("when 'coins_total'") and sql.contains("when 'runs_at_least'") and sql.contains("when 'window_sum'"))
 	_check("no_new_mission_rows", not sql.to_lower().contains("insert into public.mission_definitions"))
 	_check("short_run_without_dive", _accept(40, 90, 8, 0))
@@ -103,6 +105,8 @@ func _snapshot_has_dive_rules(sql: String, _rules_text: String) -> bool:
 	var seen := {}
 	for mission in Missions.catalog():
 		var rule := str(mission.get("rule", ""))
+		if _event_rule(rule):
+			continue
 		if seen.has(rule):
 			continue
 		seen[rule] = true
@@ -110,6 +114,31 @@ func _snapshot_has_dive_rules(sql: String, _rules_text: String) -> bool:
 			print("[eastern-sql] snapshot missing %s" % rule)
 			return false
 	return seen.size() >= 18
+
+
+func _snapshot_has_event_rules(sql: String) -> bool:
+	if not sql.contains("DO NOT RUN"):
+		print("[eastern-sql] event sql is missing the production hold")
+		return false
+	var seen := {}
+	for mission in Missions.catalog():
+		var rule := str(mission.get("rule", ""))
+		if not _event_rule(rule) or seen.has(rule):
+			continue
+		seen[rule] = true
+		if not sql.contains("when '%s'" % rule):
+			print("[eastern-sql] event sql missing %s" % rule)
+			return false
+	return seen.size() >= 8
+
+
+func _event_rule(rule: String) -> bool:
+	return rule in [
+		"sharks_dodged", "harpoons_dodged", "rocks_passed", "coral_seconds",
+		"shark_coins", "coral_coins", "dive_coins", "harpoon_coins",
+		"sharks_completed", "corals_completed", "harpoons_completed",
+		"events_completed", "events_variety", "events_run_kinds",
+	]
 
 
 func _accept(pipes: int, seconds: int, coins: int, dives: int) -> bool:

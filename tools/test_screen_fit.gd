@@ -153,7 +153,7 @@ func _keyboard() -> bool:
 
 func _features() -> bool:
 	var catalog: Array = DailyMissions.catalog()
-	if catalog.size() != 90 or DailyMissions.mission_by_id(90).is_empty():
+	if catalog.size() != 131 or DailyMissions.mission_by_id(131).is_empty():
 		push_error("[screen-fit] mission catalog size %s" % catalog.size())
 		return false
 	var project := FileAccess.get_file_as_string("res://project.godot")

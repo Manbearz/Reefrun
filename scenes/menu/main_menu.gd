@@ -181,6 +181,11 @@ var _daily_paint_reason := ""
 var _daily_paint_sig := ""
 var _last_daily_status: Dictionary = {}
 var _editor_test_row: Control
+var _event_test_row: Control
+var _diag_collapsed := false
+var _diag_bar: Control
+var _diag_collapse: Button
+var _diag_expand: Button
 var _editor_test_announced := false
 var _status_gen := 0
 var _daily_net_retry_msec := 0
@@ -2139,6 +2144,7 @@ func _build_mode_overlay() -> void:
 	_mode_reset.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_modes.add_child(_mode_reset)
 	_build_editor_daily_test_controls()
+	_build_event_test_controls()
 	_layout_mode_overlay()
 
 
@@ -2188,6 +2194,8 @@ func _layout_mode_overlay() -> void:
 	_place_hotspot(_mode_back, MODE_BACK)
 	_layout_daily_fish()
 	_layout_editor_daily_test()
+	_layout_event_tests()
+	_layout_diag_bar()
 	_layout_mode_status()
 
 
@@ -2330,8 +2338,144 @@ func _try_dive_test_shortcut(event: InputEvent) -> bool:
 func _open_dive_test() -> void:
 	if not DiveTestMode.arm(1, 1):
 		return
+	EventLab.disarm()
 	get_tree().paused = false
 	get_tree().change_scene_to_file.call_deferred("res://scenes/game/game.tscn")
+
+
+func _build_event_test_controls() -> void:
+	if not EventLab.allowed() or _event_test_row != null:
+		return
+	var panel := PanelContainer.new()
+	panel.name = "EventDiagnostics"
+	panel.z_index = 500
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color(0.04, 0.1, 0.16, 0.94)
+	box.set_content_margin_all(8)
+	panel.add_theme_stylebox_override("panel", box)
+	var column := VBoxContainer.new()
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_theme_constant_override("separation", 4)
+	panel.add_child(column)
+	var title_row := HBoxContainer.new()
+	title_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(title_row)
+	var title := Label.new()
+	title.text = "EVENT TESTS"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_row.add_child(title)
+	if _editor_test_row == null:
+		_diag_collapse = _make_diag_chevron(true, _collapse_diagnostics)
+		title_row.add_child(_diag_collapse)
+	var status := Label.new()
+	status.name = "EventPreview"
+	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status.custom_minimum_size = Vector2(480, 88)
+	status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(status)
+	for kind in EventLab.NAMES:
+		var button := Button.new()
+		button.name = "Event" + kind.capitalize() + "Button"
+		button.text = EventLab.label_for(kind)
+		button.focus_mode = Control.FOCUS_NONE
+		button.custom_minimum_size = Vector2(220, 36)
+		button.pressed.connect(_open_event_test.bind(kind))
+		column.add_child(button)
+	var levels := HBoxContainer.new()
+	levels.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	levels.add_theme_constant_override("separation", 4)
+	column.add_child(levels)
+	for level in EventLab.DIFFICULTIES.size():
+		var pick := Button.new()
+		pick.text = str(EventLab.DIFFICULTIES[level])
+		pick.focus_mode = Control.FOCUS_NONE
+		pick.custom_minimum_size = Vector2(78, 36)
+		pick.pressed.connect(_set_event_difficulty.bind(level))
+		levels.add_child(pick)
+	var seeds := HBoxContainer.new()
+	seeds.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	seeds.add_theme_constant_override("separation", 4)
+	column.add_child(seeds)
+	_event_seed_button(seeds, "Seed -", -1)
+	_event_seed_button(seeds, "Seed +", 1)
+	var random := Button.new()
+	random.text = "Random"
+	random.focus_mode = Control.FOCUS_NONE
+	random.custom_minimum_size = Vector2(90, 36)
+	random.pressed.connect(_random_event_seed)
+	seeds.add_child(random)
+	add_child(panel)
+	_event_test_row = panel
+	_ensure_diag_bar()
+	_refresh_event_preview()
+	print("[EVENT LAB] Event test buttons are on the main menu, under DAILY TEST when that panel is present.")
+
+
+func _event_seed_button(row: Node, label: String, step: int) -> void:
+	var button := Button.new()
+	button.text = label
+	button.focus_mode = Control.FOCUS_NONE
+	button.custom_minimum_size = Vector2(78, 36)
+	button.pressed.connect(_step_event_seed.bind(step))
+	row.add_child(button)
+
+
+func _refresh_event_preview() -> void:
+	if _event_test_row == null:
+		return
+	var status := _event_test_row.find_child("EventPreview", true, false) as Label
+	if status == null:
+		return
+	var picked := EventLab.seed if EventLab.seed != 0 else 1
+	status.text = "%s\n%s" % [
+		CourseStreams.describe(picked, EventRotation.LAYOUT_EVENTS, 0),
+		EventLab.DIFFICULTIES[EventLab.difficulty],
+	]
+
+
+func _set_event_difficulty(level: int) -> void:
+	EventLab.difficulty = clampi(level, 0, 3)
+	_refresh_event_preview()
+
+
+func _step_event_seed(step: int) -> void:
+	EventLab.seed = maxi(1, EventLab.seed + step)
+	_refresh_event_preview()
+
+
+func _random_event_seed() -> void:
+	EventLab.randomize_seed()
+	_refresh_event_preview()
+
+
+func _open_event_test(kind: String) -> void:
+	if not EventLab.allowed():
+		return
+	if DiveTestMode.engaged():
+		DiveTestMode.disarm()
+	EventLab.engage(kind, EventLab.difficulty, EventLab.seed)
+	get_tree().paused = false
+	get_tree().change_scene_to_file.call_deferred("res://scenes/game/game.tscn")
+
+
+func _layout_event_tests() -> void:
+	if _event_test_row == null:
+		return
+	_event_test_row.visible = not _diag_collapsed
+	_event_test_row.mouse_filter = Control.MOUSE_FILTER_IGNORE if _diag_collapsed else Control.MOUSE_FILTER_STOP
+	if _diag_collapsed:
+		return
+	var screen := RR.screen_size()
+	var top := 8.0
+	if _editor_test_row != null and _editor_test_row.visible:
+		top = _editor_test_row.position.y + _editor_test_row.size.y + 8.0
+	_event_test_row.position = Vector2(8, top)
+	var width := maxf(screen.x - 16.0, 280.0)
+	_event_test_row.size = Vector2(width, 0)
+	var height := clampf(_event_test_row.get_combined_minimum_size().y, 360.0, 520.0)
+	_event_test_row.size = Vector2(width, height)
 
 
 func _editor_daily_debug_allowed() -> bool:
@@ -2400,10 +2544,17 @@ func _build_editor_daily_test_controls() -> void:
 	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_theme_constant_override("separation", 4)
 	panel.add_child(column)
+	var title_row := HBoxContainer.new()
+	title_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(title_row)
 	var title := Label.new()
 	title.text = "DAILY TEST  ·  Ctrl+Shift+9"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_child(title)
+	title_row.add_child(title)
+	_diag_collapse = _make_diag_chevron(true, _collapse_diagnostics)
+	title_row.add_child(_diag_collapse)
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_theme_constant_override("separation", 6)
@@ -2432,6 +2583,7 @@ func _build_editor_daily_test_controls() -> void:
 	panel.z_index = 500
 	add_child(panel)
 	_editor_test_row = panel
+	_ensure_diag_bar()
 
 
 func _add_editor_test_button(row: HBoxContainer, label: String, lives: int) -> void:
@@ -2443,12 +2595,88 @@ func _add_editor_test_button(row: HBoxContainer, label: String, lives: int) -> v
 	row.add_child(button)
 
 
+func _collapse_diagnostics() -> void:
+	_diag_collapsed = true
+	_apply_diag_collapse()
+
+
+func _expand_diagnostics() -> void:
+	_diag_collapsed = false
+	_apply_diag_collapse()
+
+
+func _apply_diag_collapse() -> void:
+	_layout_editor_daily_test()
+	_layout_event_tests()
+	_layout_diag_bar()
+
+
+func _ensure_diag_bar() -> void:
+	if _diag_bar != null:
+		return
+	if _editor_test_row == null and _event_test_row == null:
+		return
+	var bar := PanelContainer.new()
+	bar.name = "DiagnosticsCollapsed"
+	bar.z_index = 500
+	bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	bar.visible = false
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color(0.04, 0.1, 0.16, 0.94)
+	box.set_content_margin_all(6)
+	bar.add_theme_stylebox_override("panel", box)
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 8)
+	bar.add_child(row)
+	var title := Label.new()
+	title.text = "DIAGNOSTICS"
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(title)
+	_diag_expand = _make_diag_chevron(false, _expand_diagnostics)
+	row.add_child(_diag_expand)
+	add_child(bar)
+	_diag_bar = bar
+
+
+func _layout_diag_bar() -> void:
+	if _diag_bar == null:
+		return
+	_diag_bar.visible = _diag_collapsed
+	_diag_bar.mouse_filter = Control.MOUSE_FILTER_STOP if _diag_collapsed else Control.MOUSE_FILTER_IGNORE
+	if not _diag_collapsed:
+		return
+	_diag_bar.position = Vector2(8, 8)
+	_diag_bar.size = Vector2(228, 56)
+
+
+func _make_diag_chevron(point_up: bool, action: Callable) -> Button:
+	var button := Button.new()
+	button.name = "DiagCollapse" if point_up else "DiagExpand"
+	button.focus_mode = Control.FOCUS_NONE
+	button.flat = true
+	button.custom_minimum_size = Vector2(56, 56)
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.pressed.connect(action)
+	var mark := DiagChevron.new()
+	mark.point_up = point_up
+	mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mark.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	button.add_child(mark)
+	return button
+
+
 func _layout_editor_daily_test() -> void:
 	if _editor_test_row == null:
 		return
+	_editor_test_row.visible = not _diag_collapsed
+	_editor_test_row.mouse_filter = Control.MOUSE_FILTER_IGNORE if _diag_collapsed else Control.MOUSE_FILTER_STOP
+	if _diag_collapsed:
+		return
 	var screen := RR.screen_size()
 	_editor_test_row.position = Vector2(8, 8)
-	_editor_test_row.size = Vector2(maxf(screen.x - 16.0, 280.0), 168.0)
+	_editor_test_row.size = Vector2(maxf(screen.x - 16.0, 280.0), 196.0)
 
 
 func _on_editor_daily_test_changed(lives: int) -> void:
@@ -3811,3 +4039,20 @@ func _open_game() -> void:
 	if not is_inside_tree():
 		return
 	get_tree().change_scene_to_file.call_deferred("res://scenes/game/game.tscn")
+
+
+class DiagChevron extends Control:
+	var point_up := true
+
+	func _draw() -> void:
+		var mid := size * 0.5
+		var reach := minf(size.x, size.y) * 0.28
+		var rise := reach * 0.62
+		var left := Vector2(mid.x - reach, mid.y + rise * 0.45)
+		var tip := Vector2(mid.x, mid.y - rise)
+		var right := Vector2(mid.x + reach, mid.y + rise * 0.45)
+		if not point_up:
+			left.y = mid.y - rise * 0.45
+			tip.y = mid.y + rise
+			right.y = mid.y - rise * 0.45
+		draw_polyline(PackedVector2Array([left, tip, right]), Color.WHITE, 5.0, true)

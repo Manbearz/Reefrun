@@ -14,6 +14,9 @@ const PhysicsStepBudgetScript := preload("res://scripts/physics_step_budget.gd")
 const SwimProbeScript := preload("res://scripts/swim_speed_probe.gd")
 const SwimLogScript := preload("res://scripts/swim_speed_log.gd")
 const RunCelebrationsScript := preload("res://scripts/run_celebrations.gd")
+const SharkFieldScript := preload("res://scripts/events/shark_field.gd")
+const CoralFieldScript := preload("res://scripts/events/coral_field.gd")
+const EventLabPanelScript := preload("res://scripts/events/event_lab_panel.gd")
 
 const SHARE_CARD_CROP_H := 798
 const SHARE_PLACE_RECT := Rect2(700, 398, 300, 100)
@@ -99,7 +102,15 @@ var _harpoon_checked := false
 var _harpoon_round := 0
 var _harpoon_lanes := PackedInt32Array()
 var _harpoon_lane_i := 0
+# Layout size whose harpoon lanes have already been generated. A timed volley
+# can spend lanes faster than pipes are added, so a refill may generate the
+# next chunk early. Course extension must not append that chunk again.
+var _harpoon_lane_cursor := 0
 var _harpoon_stall := 0.0
+var _harpoon_clock := 0.0
+var _harpoon_event := false
+var _harpoon_coin_base := 0
+var _harpoon_number := 0
 var _course_extend_warned := false
 # Headless course tests set this before the node enters the tree.
 # Release builds ignore it, and it never starts a run or touches an attempt.
@@ -125,6 +136,10 @@ var _coins: Array[Sprite2D] = []
 var _coin_pool: Array[Sprite2D] = []
 var _run_coins := 0
 var _standing_paid := false
+var _coin_reward: CanvasLayer
+var _coin_reward_handed := false
+var _coin_warm_usec := -1
+var _reward_preload_when_clear := false
 var _mission_run_id := ""
 var _mission_seconds := 0.0
 var _mission_track := false
@@ -136,6 +151,21 @@ var _mission_lanes_left := 0
 var _mission_lanes_right := 0
 var _mission_obstacles := 0
 var _mission_mines := 0
+var _mission_sharks_started := 0
+var _mission_sharks_completed := 0
+var _mission_sharks_dodged := 0
+var _mission_shark_coins := 0
+var _mission_harpoons_started := 0
+var _mission_harpoons_completed := 0
+var _mission_harpoons_dodged := 0
+var _mission_harpoon_coins := 0
+var _mission_corals_started := 0
+var _mission_corals_completed := 0
+var _mission_coral_seconds := 0.0
+var _mission_coral_coins := 0
+var _mission_dive_coins := 0
+var _mission_events_mask := 0
+var _harpoon_shot_fired := 0
 var _mission_folded := false
 var _mission_display_armed := false
 var _mission_display_ready := false
@@ -231,6 +261,26 @@ var _whoosh_dive := -1
 var _survived_cue := false
 var _dive_ghosts_hidden := false
 var _dive_panel: DiveTestPanel
+var _shark_field: SharkField
+var _shark_coins: SharkCoins
+var _dive_coins: DiveCoins
+var _dive_rings: DiveRings
+var _dive_near_ids: Dictionary = {}
+var _dive_enter_fired := false
+var _dive_exit_fired := false
+var _shark_build: SharkBuild
+var _coral_field: CoralField
+var _event_panel: EventLabPanel
+# Whether the screen is held down right now, from every press and release in
+# every mode. The cave thrust follows this, so a finger that was already down
+# when the controls changed over counts without a release and a new press.
+var _pointer_down := false
+var _coral_scored := 0
+var _coral_course: Dictionary = {}
+var _coral_course_key := ""
+var _hold_spans := PackedInt32Array()
+var _hold_open := -1
+var _special_coin := false
 
 
 func _ready() -> void:
@@ -297,6 +347,7 @@ func _ready() -> void:
 	_celebrations.name = "Celebrations"
 	add_child(_celebrations)
 	_celebrations.setup(self)
+	_ensure_coin_reward()
 	if not get_viewport().size_changed.is_connected(_sync_screen_layout):
 		get_viewport().size_changed.connect(_sync_screen_layout)
 	_build_pause()
@@ -307,6 +358,12 @@ func _ready() -> void:
 	_sync_screen_layout()
 	_setup_harpoons()
 	_prewarm_gameplay_draw()
+	# The coin celebration is built with the rest of the scene, before the
+	# lobby countdown draws. Death only plays the sequence.
+	if _coin_reward and _coin_reward.has_method("prewarm"):
+		var warm_at := Time.get_ticks_usec()
+		_coin_reward.call("prewarm")
+		_coin_warm_usec = int(Time.get_ticks_usec() - warm_at)
 	_bind_rewarded_ads()
 	_log_scene_boundary("enter")
 	_configure_web_touch()
@@ -320,7 +377,12 @@ func _ready() -> void:
 	vp.snap_2d_transforms_to_pixel = false
 	vp.snap_2d_vertices_to_pixel = false
 	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
-	if DiveTestMode.engaged():
+	if EventLab.allowed():
+		_mount_event_lab()
+		if _event_panel:
+			_event_panel.visible = true
+			_event_panel.collapse()
+	if DiveTestMode.engaged() or EventLab.engaged():
 		_attach_ghosts([])
 		_roster_ready = true
 		_in_lobby = false
@@ -340,10 +402,14 @@ func _sync_screen_layout() -> void:
 		world.apply_screen_layout()
 	if hud:
 		hud.apply_screen_layout()
+	if _event_panel:
+		_event_panel.place()
 	if _mission_layer and _mission_layer.has_method("layout_to_screen"):
 		_mission_layer.layout_to_screen()
 	if pause_layer and pause_layer.visible:
 		_layout_pause_controls(_mission_allowed() and not finished)
+	if _coin_reward and _coin_reward.has_method("layout"):
+		_coin_reward.layout()
 	for pair in pipes:
 		pair.sync_screen()
 	for pair in _pipe_pool:
@@ -351,12 +417,13 @@ func _sync_screen_layout() -> void:
 
 
 func _build_layout() -> void:
-	var built: Dictionary = CourseBuilderScript.generate(GameSession.course_seed)
+	var built: Dictionary = CourseBuilderScript.generate(_active_course_seed())
 	layout.clear()
 	for spec in built["layout"]:
 		layout.append(spec)
 	_harpoon_lanes = built["harpoon_lanes"]
 	_harpoon_lane_i = 0
+	_harpoon_lane_cursor = layout.size()
 
 
 func _spawn_player() -> void:
@@ -367,7 +434,15 @@ func _spawn_player() -> void:
 	swimming = 1
 
 
+func _active_course_seed() -> int:
+	if EventLab.engaged():
+		return EventLab.seed if EventLab.seed != 0 else 1
+	return GameSession.course_seed
+
+
 func _load_roster() -> Array:
+	if EventLab.engaged():
+		return []
 	var daily := GameSession.match_mode == GameSession.MODE_DAILY
 	var challenge: Dictionary = GameSession.current_challenge() if daily else {}
 	var backend := get_node_or_null("/root/Backend")
@@ -392,6 +467,9 @@ func _attach_ghosts(runs: Array) -> void:
 	var fallback_n := 0
 	for i in runs.size():
 		var run = runs[i]
+		if _events_on() and _events.rotation_layout >= EventRotation.LAYOUT_EVENTS:
+			if run == null or int(run.course_version) != GhostRunScript.COURSE_VERSION_EVENTS or int(run.layout_version) != EventRotation.LAYOUT_EVENTS:
+				continue
 		if run.source == GhostRunScript.SOURCE_REAL:
 			real_n += 1
 		else:
@@ -508,7 +586,7 @@ func _on_app_inactive() -> void:
 	if GameSession.has_method("flush_pending_save"):
 		GameSession.flush_pending_save()
 	# A rewarded ad owns the tree until it closes. Daily attempt state is left as it is.
-	if finished or _reward_showing():
+	if finished or _reward_showing() or _coin_reward_blocking():
 		return
 	if not paused:
 		_set_paused(true)
@@ -604,9 +682,24 @@ func _note_swim_window(prev: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	_pointer_down = EventInput.pointer_down(event, _pointer_down)
+	if _event_lab_input(event):
+		return
 	if _dive_test_input(event):
 		return
+	if _coral_pointer(event):
+		return
 	if RewardedAds.is_show_active():
+		return
+	if _coin_reward_blocking():
+		var reveal := false
+		if event is InputEventScreenTouch:
+			reveal = event.pressed
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			reveal = event.pressed
+		if reveal:
+			_coin_reward.skip()
+		_mark_input_handled()
 		return
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
 		if _route_dive_pointer(event):
@@ -639,7 +732,7 @@ func _input(event: InputEvent) -> void:
 			_cue_lane_swim(_motion.nudge(1.0))
 			_mark_input_handled()
 			return
-	if _events_on() and _events.suppresses_flap() and event is InputEventKey and event.pressed and event.is_action("flap"):
+	if _flap_suppressed() and event is InputEventKey and event.pressed and event.is_action("flap"):
 		_mark_input_handled()
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
@@ -692,6 +785,8 @@ func _button_node_at(pos: Vector2) -> BaseButton:
 			return pause_btn
 	if overlay and is_instance_valid(overlay) and overlay.visible:
 		return _find_button_at(overlay, pos)
+	if _event_panel and is_instance_valid(_event_panel) and _event_panel.visible:
+		return _find_button_at(_event_panel, pos)
 	return null
 
 
@@ -746,7 +841,7 @@ func _try_player_flap() -> void:
 		return
 	if finished or paused:
 		return
-	if _events_on() and _events.suppresses_flap():
+	if _flap_suppressed():
 		_pending_start_flap = false
 		return
 	if player == null or not player.alive:
@@ -754,7 +849,7 @@ func _try_player_flap() -> void:
 	if not started:
 		_pending_start_flap = true
 		return
-	player.flap(true)
+	player.flap(not _coral_swim_silent())
 	# The opening flap is applied before the first tick. Later flaps are
 	# integrated on the next physics step, so record that step.
 	var recorded := match_tick
@@ -770,14 +865,13 @@ func _begin_run() -> void:
 	if _celebrations:
 		_celebrations.on_run_started()
 	_standing_paid = false
+	_coin_reward_handed = false
+	if _coin_reward and is_instance_valid(_coin_reward):
+		_coin_reward.reset()
 	started = true
-	# Locked for this swim. A later mode change cannot turn a Daily Challenge
-	# into mission progress, or an Unlimited swim into a Daily Challenge attempt.
-	_mission_track = (
-		GameSession.match_mode == GameSession.MODE_UNLIMITED
-		and not GameSession.practice_daily
-		and not DiveTestMode.engaged()
-	)
+	# Locked for this swim. Practice and diagnostic swims stay out of mission
+	# progress. Daily and Unlimited both record a legitimate swim.
+	_mission_track = _mission_run_allowed()
 	_mission_run_id = ""
 	_mission_seconds = 0.0
 	_mission_dive_seconds = 0.0
@@ -788,6 +882,7 @@ func _begin_run() -> void:
 	_mission_lanes_right = 0
 	_mission_obstacles = 0
 	_mission_mines = 0
+	_reset_mission_events()
 	if _mission_track:
 		_mission_run_id = "%d-%d" % [Time.get_ticks_usec(), randi()]
 		# The board already folded at 3 seconds. Starting the swim only keeps the widget.
@@ -826,6 +921,14 @@ func _begin_run() -> void:
 		sfx.prewarm()
 	if _swim_probe != null:
 		_swim_probe.begin("baseline")
+	if _event_panel:
+		_event_panel.collapse()
+	if EventLab.engaged() and _events_on():
+		_events.schedule_seed = _active_course_seed()
+		_events.lab_begin(EventLab.kind)
+		if _events.state == GameplayEvents.State.HARPOON_PENDING:
+			_harpoon_lane_i = mini(EventLab.difficulty, maxi(_harpoon_lanes.size() - 1, 0))
+		_clear_corridor_for_lab()
 
 
 func _begin_lobby() -> void:
@@ -836,6 +939,8 @@ func _begin_lobby() -> void:
 	_mission_display_ready = false
 	_mission_wait = 0.0
 	_lobby_len = RR.lobby_length(_mission_allowed())
+	if EventLab.engaged() and EventLab.instant:
+		_lobby_len = 0.35
 	_shown_ghosts = 0
 	swimming = 1
 	if _mission_allowed():
@@ -846,12 +951,38 @@ func _begin_lobby() -> void:
 	hud.set_coins(0)
 
 
-func _mission_allowed() -> bool:
+func _mission_run_allowed() -> bool:
 	return (
-		GameSession.match_mode == GameSession.MODE_UNLIMITED
+		(GameSession.match_mode == GameSession.MODE_UNLIMITED or GameSession.match_mode == GameSession.MODE_DAILY)
 		and not GameSession.practice_daily
+		and not GameSession.editor_daily_test_enabled()
 		and not DiveTestMode.engaged()
+		and not EventLab.engaged()
 	)
+
+
+func _mission_allowed() -> bool:
+	# Daily and Unlimited both open the challenge board in the lobby. Practice
+	# and diagnostic swims stay on the short lobby with the board hidden.
+	return _mission_run_allowed()
+
+
+func _reset_mission_events() -> void:
+	_mission_sharks_started = 0
+	_mission_sharks_completed = 0
+	_mission_sharks_dodged = 0
+	_mission_shark_coins = 0
+	_mission_harpoons_started = 0
+	_mission_harpoons_completed = 0
+	_mission_harpoons_dodged = 0
+	_mission_harpoon_coins = 0
+	_mission_corals_started = 0
+	_mission_corals_completed = 0
+	_mission_coral_seconds = 0.0
+	_mission_coral_coins = 0
+	_mission_dive_coins = 0
+	_mission_events_mask = 0
+	_harpoon_shot_fired = 0
 
 
 func _set_mission_presentation(mode: String, immediate := false) -> void:
@@ -1018,23 +1149,33 @@ func _physics_process(delta: float) -> void:
 			player.tick(delta)
 		return
 	if _events_on():
+		_step_coral_prepare()
+		_events.set_coral_ready(_coral_prepare_ready())
 		_events.set_corridor_clear(_corridor_clear())
+		_step_shark_prepare()
 		_events.tick(delta)
 		if _harpoon_live():
 			_tick_harpoons(delta)
 		_sync_events()
+		_tick_special_fields(delta)
+		_score_coral_progress()
 	var diving := _dive_holding()
 	if started and not finished:
 		if _mission_track and player != null and player.alive:
 			_mission_seconds += delta
 			if _events_on() and _events.state == GameplayEvents.State.DEEP_DIVE:
 				_mission_dive_seconds += delta
+			if _events_on() and _events.state == GameplayEvents.State.CORAL_ACTIVE:
+				_mission_coral_seconds += delta
 		if not diving:
 			match_tick += 1
 			_record_next_integration = true
 			_advance_playback()
+			# The reef keeps scrolling through Coral Caverns. Pipes stay off
+			# until the event ends, and the cave has its own faster scroll.
 			_advance_course_scroll(delta)
 			scrolled = true
+			_note_coral_hold()
 		if _can_spawn_pipes():
 			_spawn_pipes()
 		_cull_pipes()
@@ -1043,6 +1184,8 @@ func _physics_process(delta: float) -> void:
 			_recover_daily_harpoon(delta)
 		if diving:
 			_update_dive_actor(delta)
+		if _events_on():
+			_tick_dive_rings(delta)
 		if not diving:
 			_guide_ghosts()
 			_collect_coins()
@@ -1094,7 +1237,7 @@ func _process(delta: float) -> void:
 		DiveCourse.service_profile_warm(delta)
 	elif _events_on() and _events.state == GameplayEvents.State.DIVE_TRANSITION_IN:
 		var dive_n := maxi(_events.dive_number, 1)
-		DiveCourse.prepare_dive(dive_n, CourseBuilderScript.dive_seed(GameSession.course_seed, dive_n))
+		DiveCourse.prepare_dive(dive_n, CourseBuilderScript.dive_seed(_active_course_seed(), dive_n))
 	_sample_death_frame(delta)
 	_tick_plate_hold()
 	ButtonFeedbackScript.service_plates()
@@ -1125,7 +1268,8 @@ func _process(delta: float) -> void:
 	_present_course()
 	if paused:
 		return
-	world.tick_decor(delta)
+	if world:
+		world.tick_decor(delta)
 	_feed_wait = maxf(_feed_wait - delta, 0.0)
 	if _in_lobby:
 		_tick_lobby(delta)
@@ -1253,7 +1397,7 @@ func _collect_coins() -> void:
 		_release_coin(spr)
 		if collected:
 			_run_coins += 1
-			if not GameSession.practice_daily:
+			if not GameSession.practice_daily and not EventLab.engaged():
 				GameSession.add_coins(1)
 			Sfx.play("coin", -10.0)
 			if hud:
@@ -1349,7 +1493,12 @@ func _grant_standing_bonus(remaining: int) -> void:
 	if _standing_paid:
 		return
 	_standing_paid = true
-	if GameSession.practice_daily or DiveTestMode.engaged() or hud == null:
+	if GameSession.practice_daily or DiveTestMode.engaged() or EventLab.engaged() or hud == null:
+		if EventLab.engaged() and hud != null:
+			var preview := int(hud.standing_bonus(remaining + 1))
+			if preview > 0:
+				_run_coins += preview
+				hud.set_coins(_run_coins)
 		return
 	var bonus := int(hud.standing_bonus(remaining + 1))
 	if bonus <= 0:
@@ -1361,7 +1510,7 @@ func _grant_standing_bonus(remaining: int) -> void:
 
 func _note_personal_best() -> void:
 	# Practice runs never record. Compare before record_run stores the new best.
-	if GameSession.practice_daily or DiveTestMode.engaged():
+	if GameSession.practice_daily or DiveTestMode.engaged() or EventLab.engaged():
 		_wipe_new_best = false
 		return
 	_wipe_new_best = score > GameSession.best_score
@@ -1384,6 +1533,7 @@ func _on_player_died() -> void:
 		_events.notify_death()
 		_synced_state = _events.state
 		_halt_dive()
+		_end_special_fields()
 	_death_log("halt", death_usec)
 	Sfx.play_death(-10.0)
 	RewardedAds.mark_timing("death")
@@ -1402,7 +1552,7 @@ func _on_player_died() -> void:
 	# Disk, mission refresh, and the next ad request stay out of the tumble.
 	# The card still appears after DEATH_CARD_DELAY. The save runs once the
 	# card has been drawn, so quitting on the menu button cannot skip it.
-	if not GameSession.practice_daily and not DiveTestMode.engaged():
+	if not GameSession.practice_daily and not DiveTestMode.engaged() and not EventLab.engaged():
 		_death_persist_rank = rank
 		_death_persist_remaining = remaining
 		_death_persist_pending = true
@@ -1673,15 +1823,66 @@ func _after_death(rank: int, remaining: int) -> void:
 	if GameSession.practice_daily:
 		_run_coins = 0
 		_show_over(rank, remaining)
-	elif _run_coins > 0 and RewardedAds.offer_phase() != "hidden":
+	else:
+		_begin_coin_reward()
+	_schedule_death_persist()
+
+
+func _coin_reward_blocking() -> bool:
+	return _coin_reward != null and is_instance_valid(_coin_reward) and bool(_coin_reward.call("is_open"))
+
+
+func _ensure_coin_reward() -> void:
+	if _coin_reward != null and is_instance_valid(_coin_reward):
+		return
+	_coin_reward = preload("res://scripts/coin_reward_overlay.gd").new()
+	_coin_reward.name = "CoinReward"
+	add_child(_coin_reward)
+	_coin_reward.call("bind_host", self)
+
+
+func _standing_shown() -> int:
+	if not _standing_paid or hud == null:
+		return 0
+	return maxi(int(hud.standing_bonus(_over_remaining + 1)), 0)
+
+
+func _begin_coin_reward() -> void:
+	# The wallet already has the pickup coins and any standing bonus.
+	# This sequence only shows those totals. finished stops the swim
+	# the same way the double-coin card did.
+	if _coin_reward_handed:
+		return
+	finished = true
+	var total := maxi(_run_coins, 0)
+	var bonus := mini(_standing_shown(), total)
+	var collected := total - bonus
+	_ensure_coin_reward()
+	if total > 0 and RewardedAds.offer_phase() != "hidden" and _lab_allows_reward_ad():
+		_arm_reward_preload()
+	_coin_reward.call("open_reward", collected, bonus, total, _present_coin_reward_result)
+
+
+func _arm_reward_preload() -> void:
+	if _death_hold:
+		_reward_preload_when_clear = true
+		return
+	if RewardedAds.has_method("nudge_offer_load"):
+		RewardedAds.nudge_offer_load()
+
+
+func _present_coin_reward_result() -> void:
+	if _coin_reward_handed:
+		return
+	_coin_reward_handed = true
+	if _run_coins > 0 and RewardedAds.offer_phase() != "hidden" and _lab_allows_reward_ad():
 		print("[ReefRun ads] double-coin offer phase=%s" % RewardedAds.offer_phase())
 		_show_coin_ad()
-	else:
-		# Coins picked up during the swim stay in the wallet. The extra payout
-		# still requires the rewarded completion callback.
-		print("[ReefRun ads] double-coin offer hidden. phase=%s coins=%d" % [RewardedAds.offer_phase(), _run_coins])
-		_show_over(rank, remaining)
-	_schedule_death_persist()
+		return
+	# Coins picked up during the swim stay in the wallet. The extra payout
+	# still requires the rewarded completion callback.
+	print("[ReefRun ads] double-coin offer hidden. phase=%s coins=%d" % [RewardedAds.offer_phase(), _run_coins])
+	_show_over(_over_rank, _over_remaining)
 
 
 func _bind_rewarded_ads() -> void:
@@ -1854,11 +2055,16 @@ func _run_death_persist() -> void:
 
 func _release_death_and_nudge() -> void:
 	var nudge := _offer_nudge_when_clear and _coin_offer_open
+	var preload_ad := _reward_preload_when_clear
 	_offer_nudge_when_clear = false
+	_reward_preload_when_clear = false
 	_end_death_hold()
-	if not nudge or not is_instance_valid(self):
+	if not is_instance_valid(self):
 		return
-	RewardedAds.mark_timing("offer_load_nudge")
+	if not nudge and not preload_ad:
+		return
+	if nudge:
+		RewardedAds.mark_timing("offer_load_nudge")
 	RewardedAds.nudge_offer_load()
 
 
@@ -2864,8 +3070,10 @@ func _on_share_finished(_status: String) -> void:
 
 
 func _retry() -> void:
+	if _event_panel:
+		_event_panel.collapse()
 	get_tree().paused = false
-	if DiveTestMode.engaged():
+	if DiveTestMode.engaged() or EventLab.engaged():
 		get_tree().reload_current_scene.call_deferred()
 		return
 	if GameSession.editor_daily_test_enabled():
@@ -2984,6 +3192,8 @@ func _menu() -> void:
 	get_tree().paused = false
 	if DiveTestMode.engaged():
 		DiveTestMode.disarm()
+	if EventLab.engaged():
+		EventLab.disarm()
 	if GameSession.editor_daily_test_enabled():
 		GameSession.editor_daily_test_show_modes = true
 	if GameSession.practice_daily:
@@ -2994,7 +3204,12 @@ func _menu() -> void:
 func _set_paused(value: bool) -> void:
 	if finished:
 		return
+	var resuming := paused and not value
 	paused = value
+	# A press that paused the game or resumed it is not a hold. The next press is.
+	_pointer_down = false
+	if value:
+		_silence_specials()
 	if _events_on():
 		_events.set_paused(value)
 	get_tree().paused = value
@@ -3014,6 +3229,8 @@ func _set_paused(value: bool) -> void:
 	if pause_layer:
 		pause_layer.visible = value
 		_layout_pause_controls(value and _mission_allowed())
+	if resuming and _event_panel:
+		_event_panel.collapse()
 
 
 func _build_pause() -> void:
@@ -3041,6 +3258,15 @@ func _build_pause() -> void:
 	pause_layer.add_child(_pause_leave)
 	_privacy_button = _make_privacy_button()
 	pause_layer.add_child(_privacy_button)
+	if EventLab.offered_on_pause():
+		var lab := Button.new()
+		lab.name = "EventLabButton"
+		lab.text = "EVENT LAB"
+		lab.focus_mode = Control.FOCUS_NONE
+		lab.position = Vector2(24.0, RR.VIEW_H - 116.0)
+		lab.size = Vector2(220.0, 44.0)
+		lab.pressed.connect(func() -> void: _toggle_event_lab())
+		pause_layer.add_child(lab)
 	if preload("res://scenes/menu/ad_diagnostics_panel.gd").offered():
 		var diagnostics := Button.new()
 		diagnostics.name = "AdDiagnosticsButton"
@@ -3217,6 +3443,10 @@ func _pipes_ahead() -> bool:
 func _tick_harpoons(delta: float) -> void:
 	# Warning and flight use this physics step. The render frame only pulses
 	# the warning graphic, so a faster frame rate cannot fire an earlier shot.
+	if _harpoon_event:
+		_harpoon_clock += delta
+		if _harpoon_clock >= EventRotation.HARPOON_ACTIVE and _shark_coins:
+			_shark_coins.stop_spawning()
 	if _harpoon_beat == 2:
 		_warn_t = maxf(_warn_t - delta, 0.0)
 	elif _harpoon_beat >= 3:
@@ -3252,6 +3482,18 @@ func _tick_harpoons(delta: float) -> void:
 
 func _begin_harpoon_warn() -> void:
 	_safe_lane = _pick_safe_lane()
+	if _mission_track and not _harpoon_event and _harpoon_round == 0:
+		_mission_harpoons_started += 1
+	if _events_on() and not _harpoon_event:
+		_harpoon_event = true
+		_harpoon_clock = 0.0
+		_harpoon_number += 1
+		_harpoon_coin_base = maxi(_harpoon_lane_i - 1, 0)
+		if _shark_coins:
+			var layout := EventRotation.LAYOUT_EVENTS
+			if _events != null:
+				layout = _events.rotation_layout
+			_shark_coins.begin_harpoon(_active_course_seed(), layout, _harpoon_number, _harpoon_lanes, _harpoon_coin_base)
 	_warn_t = RR.HARPOON_WARN
 	_harpoon_checked = false
 	_harpoon_beat = 2
@@ -3273,25 +3515,36 @@ func _pick_safe_lane() -> int:
 		var lane := _harpoon_lanes[_harpoon_lane_i]
 		_harpoon_lane_i += 1
 		return lane
-	push_error("[course] harpoon lanes exhausted seed=%d" % GameSession.course_seed)
+	push_error("[course] harpoon lanes exhausted seed=%d" % _active_course_seed())
 	return 1
 
 
 func _refill_harpoon_lanes() -> void:
-	var built: Dictionary = CourseBuilderScript.continuation(GameSession.course_seed, _harpoon_lanes.size())
-	var lanes: PackedInt32Array = built.get("harpoon_lanes", PackedInt32Array())
-	if lanes.is_empty():
-		push_error("[course] harpoon refill failed seed=%d" % GameSession.course_seed)
-		return
-	for lane in lanes:
-		_harpoon_lanes.append(int(lane))
+	if _harpoon_lane_cursor <= 0:
+		_harpoon_lane_cursor = layout.size()
+	var guard := 0
+	while _harpoon_lane_i >= _harpoon_lanes.size() and guard < 8:
+		guard += 1
+		var built: Dictionary = CourseBuilderScript.continuation(_active_course_seed(), _harpoon_lane_cursor)
+		var lanes: PackedInt32Array = built.get("harpoon_lanes", PackedInt32Array())
+		if lanes.is_empty():
+			push_error("[course] harpoon refill failed seed=%d" % _active_course_seed())
+			return
+		for lane in lanes:
+			_harpoon_lanes.append(int(lane))
+		_harpoon_lane_cursor += CourseBuilderScript.CHUNK_PIPES
+	if _shark_coins:
+		_shark_coins.set_harpoon_lanes(_harpoon_lanes)
 
 
 func _begin_harpoon_fire() -> void:
 	_harpoon_beat = 3
 	Sfx.play("grappling")
+	_harpoon_shot_fired = 0
 	for spear in _harpoons:
 		spear.fire()
+		if spear.flying:
+			_harpoon_shot_fired += 1
 	if _events_on():
 		_events.notify_harpoon_phase(GameplayEvents.State.HARPOON_ACTIVE)
 
@@ -3310,18 +3563,30 @@ func _strike_harpoon_ghosts() -> void:
 
 
 func _finish_harpoon_volley() -> void:
+	if _mission_track and player != null and player.alive and _harpoon_shot_fired > 0:
+		_mission_harpoons_dodged += _harpoon_shot_fired
+	_harpoon_shot_fired = 0
 	for spear in _harpoons:
 		spear.hide_idle()
 	_harpoon_round += 1
-	if _harpoon_round < RR.HARPOON_SHOTS:
+	if _events_on():
+		if _harpoon_clock < EventRotation.HARPOON_ACTIVE:
+			_begin_harpoon_warn()
+			return
+	elif _harpoon_round < RR.HARPOON_SHOTS:
 		_begin_harpoon_warn()
 		return
 	_shift_upcoming_pipes(RR.VIEW_W + 120.0)
 	_harpoon_round = 0
 	_harpoon_beat = 0
+	_harpoon_event = false
+	if _shark_coins:
+		_shark_coins.stop_spawning()
 	if _events_on():
 		_events.notify_harpoon_finished()
 		return
+	if _mission_track and player != null and player.alive:
+		_note_mission_event_complete(DailyMissions.EVENT_HARPOON)
 	_pipes_until_harpoon = RR.HARPOON_EVERY
 
 
@@ -3359,13 +3624,17 @@ func _advance_playback() -> void:
 
 
 func _save_ghost_run() -> void:
-	if DiveTestMode.engaged():
+	if DiveTestMode.engaged() or EventLab.engaged():
 		return
 	var run = GhostRunScript.new()
 	var daily := GameSession.match_mode == GameSession.MODE_DAILY
 	var challenge: Dictionary = GameSession.current_challenge() if daily else {}
+	var events_layout := _events_on() and _events.rotation_layout >= EventRotation.LAYOUT_EVENTS
 	run.physics_version = int(challenge.get("physics_version", RR.PHYSICS_VERSION))
-	run.course_version = int(challenge.get("course_version", RR.COURSE_VERSION))
+	run.course_version = GhostRunScript.COURSE_VERSION_EVENTS if events_layout else int(challenge.get("course_version", RR.COURSE_VERSION))
+	run.layout_version = EventRotation.LAYOUT_EVENTS if events_layout else 0
+	run.version = GhostRunScript.VERSION_HOLDS if events_layout else GhostRunScript.VERSION
+	run.hold_spans = _hold_spans if events_layout else PackedInt32Array()
 	run.course_seed = GameSession.course_seed
 	run.challenge_id = str(challenge.get("challenge_id", "")) if daily else ""
 	run.display_name = _player_label()
@@ -3484,6 +3753,466 @@ func _events_on() -> bool:
 	return _events != null
 
 
+func _daily_events_layout() -> int:
+	if GameSession.match_mode != GameSession.MODE_DAILY or GameSession.practice_daily:
+		return 0
+	var challenge: Dictionary = GameSession.current_challenge()
+	return int(challenge.get("dive_layout_version", challenge.get("layout_version", 0)))
+
+
+func _lab_allows_reward_ad() -> bool:
+	if not EventLab.engaged():
+		return true
+	if not EventLab.preview_ads:
+		return false
+	var config = load("res://scripts/ads/ad_config.gd")
+	if config and config.has_method("monetization_mode"):
+		return str(config.monetization_mode()) != "production"
+	return false
+
+
+func _coral_locked() -> bool:
+	return _events_on() and _events.coral_controls()
+
+
+func _coral_swim_silent() -> bool:
+	if not (_events_on() and _events.coral_scrolling()):
+		return false
+	# After the exit ring, tap jumps use the normal swim sound again.
+	if _coral_field != null and _coral_field.exit_jump_returned():
+		return false
+	return true
+
+
+# How much of the cave glide is in charge of the player, 0 for normal tap to
+# jump swimming up to 1 for hold to rise. It is the cave clock's, so it is the
+# same for touch, mouse and every ghost.
+func _coral_weight() -> float:
+	if _coral_field == null or not _coral_locked():
+		return 0.0
+	return _coral_field.control_weight()
+
+
+# Whether a tap must be ignored. The cave glide takes the tap only once it is
+# fully in charge. While the controls are handed over, on the way in and on the
+# way out, a tap still flaps, a smaller push the more the glide has taken over.
+func _flap_suppressed() -> bool:
+	if not _events_on():
+		return false
+	if _coral_field != null and _coral_field.exit_tap_open():
+		return false
+	return EventInput.tap_ignored(_events.suppresses_flap(), _coral_locked(), _coral_weight())
+
+
+# While the glide is fully in charge a press or release is a hold or a release
+# and never a flap, so it is used up here. Otherwise it flows on to be a tap.
+func _coral_pointer(event: InputEvent) -> bool:
+	if paused or finished:
+		return false
+	if _coral_field != null and _coral_field.exit_tap_open():
+		return false
+	if not EventInput.edge_used_by_glide(_coral_locked(), _coral_weight(), event):
+		return false
+	_mark_input_handled()
+	return true
+
+
+# Held counts from the moment the glide has any say, so a finger that is
+# already down is thrust from the first step. A hold the glide does not hear yet
+# is not recorded, which is the same thing a ghost is given back.
+func _coral_held() -> bool:
+	return _pointer_down and _coral_locked() and _coral_weight() > 0.0
+
+
+func _ghost_coral_held(ghost: Node, run) -> bool:
+	if run == null:
+		return false
+	# A recorded run replays the holds it stored. Fallback fish have no
+	# recording, so they follow the same cave every player gets that day.
+	if str(run.source) != GhostRunScript.SOURCE_FALLBACK or not run.hold_spans.is_empty():
+		return bool(run.hold_at(match_tick))
+	if ghost == null or _coral_field == null or _coral_field._course.is_empty():
+		return false
+	var center: Vector2 = CoralCourse.sample_at(_coral_field._course, _coral_field._distance)
+	return ghost.position.y > center.x + 4.0
+
+
+func _note_coral_hold() -> void:
+	var noted: Dictionary = GhostRunScript.note_hold(_hold_spans, _hold_open, match_tick, _coral_held())
+	_hold_spans = noted.get("spans", _hold_spans)
+	_hold_open = int(noted.get("open_tick", -1))
+
+
+func _tick_special_fields(delta: float) -> void:
+	if not _events_on():
+		return
+	if _shark_field != null and (_events.state == GameplayEvents.State.SHARK_ACTIVE or _events.state == GameplayEvents.State.SHARK_CLEANUP):
+		var bodies: Array = []
+		if player != null:
+			bodies.append(player)
+		for ghost in ghosts:
+			if ghost != null and ghost.alive:
+				bodies.append(ghost)
+		_shark_field.debug_draw = EventLab.show_hitboxes
+		_shark_field.tick(delta, bodies)
+		var shark_passes := _shark_field.take_new_passes()
+		if _mission_track and player != null and player.alive and shark_passes > 0:
+			_mission_sharks_dodged += shark_passes
+		if _shark_field.finished() and player != null and player.alive:
+			_events.notify_shark_finished()
+			if _shark_coins:
+				_shark_coins.stop_spawning()
+	if _shark_coins != null and _harpoon_event:
+		var gained_h := _shark_coins.tick_harpoon(delta, player, _harpoon_clock, _harpoons)
+		for _coin in gained_h:
+			_grant_event_coin()
+	elif _shark_coins != null and (_shark_coins.live_count() > 0 or _events.state == GameplayEvents.State.SHARK_ACTIVE):
+		var shark_clock := 0.0
+		var sharks: Array = []
+		if _shark_field != null:
+			shark_clock = float(_shark_field._clock)
+			sharks = _shark_field._sharks
+		var gained := 0
+		if _shark_coins._harpoon:
+			gained = _shark_coins.tick_harpoon(delta, player, _harpoon_clock, _harpoons)
+		else:
+			gained = _shark_coins.tick(delta, player, shark_clock, sharks)
+		for _coin in gained:
+			_grant_event_coin()
+	if _coral_field != null and _events.coral_scrolling():
+		_coral_field.debug_draw = EventLab.show_hitboxes
+		if not _events.coral_controls():
+			_release_coral_controls()
+			_coral_field.drift(delta)
+		else:
+			var outcome := ""
+			if player != null:
+				outcome = str(_coral_field.tick(delta, player, _pointer_down))
+			if outcome == "hit" and player != null and player.alive:
+				player.kill()
+			elif outcome == "coin":
+				_grant_event_coin()
+			for ghost in ghosts:
+				if ghost == null or not ghost.alive:
+					continue
+				var run = ghost.ghost_run
+				if run == null or int(run.course_version) != GhostRunScript.COURSE_VERSION_EVENTS:
+					ghost.visible = false
+					continue
+				if _coral_field.integrate(ghost, _ghost_coral_held(ghost, run), delta, true):
+					ghost.kill()
+
+
+func _score_coral_progress() -> void:
+	if not _events_on() or player == null or not player.alive:
+		return
+	# The tunnel pays the same points however long it lasts, spread over all of it.
+	var gap := EventRotation.CORAL_DURATION / float(EventRotation.CORAL_SCORE_POINTS)
+	var due := mini(EventRotation.CORAL_SCORE_POINTS, int(floor(_events.coral_time / gap + 0.000001)))
+	while _coral_scored < due:
+		_coral_scored += 1
+		score += 1
+		player.pipes_cleared = score
+		Sfx.play("checkpoint", -10.0)
+
+
+func _grant_event_coin() -> void:
+	_run_coins += 1
+	_note_mission_event_coin()
+	if not GameSession.practice_daily and not EventLab.engaged():
+		GameSession.add_coins(1)
+	Sfx.play("coin", -10.0)
+	if hud:
+		hud.set_coins(_run_coins)
+
+
+func _begin_shark_intro() -> void:
+	_clear_corridor_for_lab()
+	_start_shark_prepare()
+	if _shark_field:
+		_shark_field.show_title()
+	_cue("checkpoint")
+
+
+func _start_shark_prepare() -> void:
+	if _shark_build != null:
+		return
+	var level := EventLab.difficulty if EventLab.engaged() else SharkPattern.difficulty_for_index(_events.shark_number)
+	_shark_build = SharkBuild.new()
+	_shark_build.begin(_active_course_seed(), level, maxi(_events.shark_number, 1), EventLab.engaged() and EventLab.shark_overlap)
+
+
+func _step_shark_prepare() -> void:
+	var state := _events.state
+	if state != GameplayEvents.State.SHARK_PENDING and state != GameplayEvents.State.SHARK_INTRO:
+		return
+	_start_shark_prepare()
+	if _shark_build != null and not _shark_build.ready():
+		_shark_build.step(2500)
+
+
+func _begin_shark_active() -> void:
+	if _shark_field == null or not _events_on():
+		return
+	_start_shark_prepare()
+	var pattern: Dictionary = _shark_build.result()
+	_shark_build = null
+	if EventLab.engaged():
+		SharkPattern.paint_color(pattern, EventLab.shark_color)
+	_shark_field.debug_draw = EventLab.show_hitboxes
+	_shark_field.show_lanes = EventLab.shark_lanes or EventLab.show_hitboxes
+	_shark_field.begin(pattern)
+	if _mission_track:
+		_mission_sharks_started += 1
+	if _shark_coins:
+		var layout := EventRotation.LAYOUT_EVENTS
+		if _events != null:
+			layout = _events.rotation_layout
+		_shark_coins.begin(pattern, _active_course_seed(), layout, maxi(_events.shark_number, 1))
+
+
+# The cave for the coming event. It is made while the event waits for a clear
+# corridor, so the intro only has to show it, and the same seed, level and
+# event number always make the same cave, whenever it is made.
+var _coral_build: Dictionary = {}
+var _coral_build_frame := -1
+
+
+func _coral_course_for_event() -> Dictionary:
+	var level := EventLab.difficulty if EventLab.engaged() else clampi(_events.coral_number - 1, 0, 3)
+	var index := maxi(_events.coral_number, 1)
+	var key := "%d:%d:%d" % [_active_course_seed(), level, index]
+	if _coral_course.is_empty() or _coral_course_key != key:
+		if _coral_build.is_empty() or str(_coral_build.get("key", "")) != key:
+			_coral_build = CoralCourse.start_build(_active_course_seed(), level, index)
+			_coral_build["key"] = key
+		var frame := Engine.get_process_frames()
+		if frame != _coral_build_frame:
+			_coral_build_frame = frame
+			CoralCourse.step_build(_coral_build, 2500)
+		if bool(_coral_build.get("done", false)):
+			_coral_course = _coral_build["course"]
+			_coral_course_key = key
+			_coral_build = {}
+	return _coral_course
+
+
+func _step_coral_prepare() -> void:
+	if _events == null or _events.state != GameplayEvents.State.CORAL_PENDING:
+		return
+	_prepare_coral()
+
+
+func _coral_prepare_ready() -> bool:
+	if _coral_field == null or _coral_course.is_empty():
+		return false
+	return _coral_field.cave_ready()
+
+
+func _prepare_coral() -> void:
+	if _coral_field == null:
+		return
+	var course := _coral_course_for_event()
+	if course.is_empty():
+		return
+	_coral_field.prepare(course)
+	_coral_field.advance_build()
+
+
+func _begin_coral(phase: String) -> void:
+	if _coral_field == null:
+		return
+	if phase == "intro":
+		_coral_scored = 0
+		_clear_corridor_for_lab()
+		var course := _coral_course_for_event()
+		if course.is_empty() and not _coral_build.is_empty():
+			CoralCourse.step_build(_coral_build, 1 << 30)
+			_coral_course = _coral_build["course"]
+			_coral_course_key = str(_coral_build.get("key", ""))
+			_coral_build = {}
+			course = _coral_course
+		_coral_course = {}
+		_coral_field.debug_draw = EventLab.show_hitboxes
+		# The fish keeps flying normally, with the position and the velocity it
+		# has. The entrance ring starts the hand-over a second before the mouth,
+		# and nothing is reset or locked here.
+		_coral_field.begin(course)
+		return
+	_coral_field.set_phase(phase)
+
+
+# The glide is let go of for good. Position and velocity are left as they are.
+func _release_coral_controls() -> void:
+	if player and player.coral_glide:
+		player.swim_lock = false
+		player.coral_glide = false
+	if player:
+		player.coral_weight = 0.0
+	for ghost in ghosts:
+		if ghost == null or ghost.get("coral_glide") == null:
+			continue
+		if ghost.coral_glide:
+			ghost.swim_lock = false
+			ghost.coral_glide = false
+		ghost.coral_weight = 0.0
+
+
+func _end_coral_glide() -> void:
+	if player:
+		player.swim_lock = false
+		player.coral_glide = false
+		player.coral_weight = 0.0
+	for ghost in ghosts:
+		if ghost == null or ghost.get("coral_glide") == null:
+			continue
+		if ghost.coral_glide:
+			ghost.swim_lock = false
+			ghost.coral_glide = false
+		ghost.coral_weight = 0.0
+
+
+func _end_special_fields() -> void:
+	_shark_build = null
+	if _shark_field:
+		_shark_field.stop()
+	if _shark_coins and (_events == null or _events.state == GameplayEvents.State.GAME_OVER):
+		_shark_coins.clear()
+	elif _shark_coins:
+		_shark_coins.stop_spawning()
+	if _dive_coins and (_events == null or _events.state == GameplayEvents.State.GAME_OVER):
+		_dive_coins.clear()
+	elif _dive_coins:
+		_dive_coins.stop_spawning()
+	if _coral_field:
+		_coral_field.stop()
+	_silence_specials()
+	_end_coral_glide()
+
+
+func _silence_specials() -> void:
+	var sfx := get_node_or_null("/root/Sfx")
+	if sfx and sfx.has_method("stop_event_sounds"):
+		sfx.stop_event_sounds()
+
+
+func _clear_corridor_for_lab() -> void:
+	for pair in pipes:
+		pair.position.x = scroll - 420.0
+		pair.scored = true
+	_shift_upcoming_pipes(RR.VIEW_W + 240.0)
+
+
+func _mount_event_lab() -> void:
+	if not EventLab.allowed() or _event_panel != null:
+		return
+	_event_panel = EventLabPanelScript.new()
+	add_child(_event_panel)
+	_event_panel.bind(self)
+
+
+func _toggle_event_lab() -> void:
+	if not EventLab.allowed():
+		return
+	_mount_event_lab()
+	if _event_panel == null:
+		return
+	_event_panel.visible = true
+	if _event_panel.is_collapsed():
+		_event_panel.expand()
+	else:
+		_event_panel.collapse()
+
+
+func _event_lab_input(event: InputEvent) -> bool:
+	if not EventLab.allowed():
+		return false
+	if event is InputEventKey and event.pressed and not event.echo:
+		var key := event as InputEventKey
+		var code := key.keycode if key.keycode != KEY_NONE else key.physical_keycode
+		if key.ctrl_pressed and key.shift_pressed and code == KEY_7:
+			_toggle_event_lab()
+			_mark_input_handled()
+			return true
+	if _event_panel == null or not _event_panel.visible:
+		return false
+	var pointed := event is InputEventMouseButton or event is InputEventMouseMotion or event is InputEventScreenTouch or event is InputEventScreenDrag
+	if not pointed or not _event_panel.covers(event.position):
+		return false
+	# A lift still ends a coral hold. A press on the lab never starts a flap.
+	var release := false
+	if event is InputEventScreenTouch:
+		release = not (event as InputEventScreenTouch).pressed
+	elif event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		release = not (event as InputEventMouseButton).pressed
+	return not release
+
+
+func event_lab_play(kind: String) -> void:
+	if not EventLab.allowed():
+		return
+	if GameSession.match_mode == GameSession.MODE_DAILY and not GameSession.editor_daily_test_enabled():
+		if _event_panel and _event_panel._status:
+			_event_panel._status.text = "Leave Daily Challenge first. Play Unlimited with that day's seed."
+		return
+	EventLab.engage(kind, EventLab.difficulty, EventLab.seed)
+	if _event_panel:
+		_event_panel.collapse()
+	get_tree().paused = false
+	paused = false
+	get_tree().reload_current_scene.call_deferred()
+
+
+func event_lab_menu() -> void:
+	_menu()
+
+
+func event_lab_retry() -> void:
+	if not EventLab.engaged():
+		return
+	if _event_panel:
+		_event_panel.collapse()
+	get_tree().paused = false
+	paused = false
+	get_tree().reload_current_scene.call_deferred()
+
+
+func course_preview_text() -> String:
+	var seed := _active_course_seed()
+	var layout := EventRotation.LAYOUT_PRODUCTION
+	if EventLab.engaged() or (_events_on() and _events.rotation_layout >= EventRotation.LAYOUT_EVENTS):
+		layout = EventRotation.LAYOUT_EVENTS
+		if _events_on() and _events.rotation_layout >= EventRotation.LAYOUT_EVENTS:
+			layout = _events.rotation_layout
+	return CourseStreams.describe(seed, layout, _compatible_ghost_count(seed, layout))
+
+
+func _compatible_ghost_count(seed: int, layout: int) -> int:
+	var world_course := RR.COURSE_VERSION
+	if layout >= EventRotation.LAYOUT_EVENTS:
+		world_course = GhostRunScript.COURSE_VERSION_EVENTS
+	var count := 0
+	for ghost in ghosts:
+		var run = ghost.ghost_run
+		if run != null and run.has_method("matches_course") and run.matches_course(seed, world_course, layout, RR.PHYSICS_VERSION):
+			count += 1
+	return count
+
+
+func event_lab_refresh_debug() -> void:
+	if _shark_field:
+		_shark_field.debug_draw = EventLab.show_hitboxes
+		_shark_field.show_lanes = EventLab.shark_lanes or EventLab.show_hitboxes
+	if _coral_field:
+		_coral_field.debug_draw = EventLab.show_hitboxes
+
+
+func event_lab_shark_eat() -> void:
+	if _shark_field == null or player == null:
+		return
+	_shark_field.preview_eat(player)
+
+
 func _setup_deep_dive() -> void:
 	# Ranked Daily and Unlimited share harpoons, Deep Dives, and this field.
 	# The dive textures start loading here and finish in the background before
@@ -3491,6 +4220,30 @@ func _setup_deep_dive() -> void:
 	if not GameplayEvents.applies_to(GameSession.match_mode, GameSession.practice_daily):
 		return
 	_events = GameplayEvents.new()
+	if EventLab.engaged():
+		_events.use_rotation(_active_course_seed(), EventRotation.LAYOUT_EVENTS)
+	elif _daily_events_layout() >= EventRotation.LAYOUT_EVENTS:
+		_events.use_rotation(_active_course_seed(), EventRotation.LAYOUT_EVENTS)
+	_shark_field = SharkFieldScript.new()
+	_shark_field.name = "SharkField"
+	add_child(_shark_field)
+	_shark_field.setup()
+	_shark_coins = SharkCoins.new()
+	_shark_coins.name = "SharkCoins"
+	add_child(_shark_coins)
+	_shark_coins.setup()
+	_dive_coins = DiveCoins.new()
+	_dive_coins.name = "DiveCoins"
+	add_child(_dive_coins)
+	_dive_coins.setup()
+	_dive_rings = DiveRings.new()
+	_dive_rings.name = "DiveRings"
+	add_child(_dive_rings)
+	_dive_rings.setup()
+	_coral_field = CoralFieldScript.new()
+	_coral_field.name = "CoralField"
+	add_child(_coral_field)
+	_coral_field.setup()
 	_motion.configure(RR.VIEW_W)
 	_dive_field = preload("res://scenes/deep_dive/dive_field.tscn").instantiate()
 	_dive_field.process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -3504,21 +4257,25 @@ func _ensure_course_ahead() -> void:
 	if layout.size() - spawn_index > CourseBuilderScript.LOOKAHEAD:
 		return
 	var before := layout.size()
-	var built: Dictionary = CourseBuilderScript.continuation(GameSession.course_seed, before)
+	var built: Dictionary = CourseBuilderScript.continuation(_active_course_seed(), before)
 	var placed: Array = CourseBuilderScript.placed_specs(layout, built.get("layout", []))
 	if placed.is_empty():
 		if not _course_extend_warned:
 			_course_extend_warned = true
 			push_error("[course] pipe extension produced nothing seed=%d size=%d spawn=%d" % [
-				GameSession.course_seed, before, spawn_index,
+				_active_course_seed(), before, spawn_index,
 			])
 		return
 	for spec in placed:
 		layout.append(spec)
 	_course_extend_warned = false
-	var lanes: PackedInt32Array = built.get("harpoon_lanes", PackedInt32Array())
-	for lane in lanes:
-		_harpoon_lanes.append(int(lane))
+	if _harpoon_lane_cursor <= before:
+		var lanes: PackedInt32Array = built.get("harpoon_lanes", PackedInt32Array())
+		for lane in lanes:
+			_harpoon_lanes.append(int(lane))
+		_harpoon_lane_cursor = layout.size()
+	if _shark_coins:
+		_shark_coins.set_harpoon_lanes(_harpoon_lanes)
 	if spawn_index >= before:
 		_recover_pipe_lead(before)
 
@@ -3577,6 +4334,12 @@ func _stage_was_abandoned(prev: int) -> bool:
 		or prev == GameplayEvents.State.DIVE_TRANSITION_IN
 		or prev == GameplayEvents.State.DEEP_DIVE
 		or prev == GameplayEvents.State.DIVE_TRANSITION_OUT
+		or prev == GameplayEvents.State.SHARK_PENDING
+		or prev == GameplayEvents.State.SHARK_INTRO
+		or prev == GameplayEvents.State.SHARK_ACTIVE
+		or prev == GameplayEvents.State.CORAL_PENDING
+		or prev == GameplayEvents.State.CORAL_INTRO
+		or prev == GameplayEvents.State.CORAL_ACTIVE
 	)
 
 
@@ -3585,9 +4348,16 @@ func _abandon_stage() -> void:
 		spear.hide_idle()
 	_harpoon_beat = 0
 	_harpoon_round = 0
+	_harpoon_event = false
+	_harpoon_clock = 0.0
 	_warn_t = 0.0
 	_harpoon_stall = 0.0
 	_halt_dive()
+	_end_special_fields()
+	if _shark_coins:
+		_shark_coins.clear()
+	if _dive_coins:
+		_dive_coins.clear()
 	_restore_swim_physics()
 	_shift_upcoming_pipes(RR.VIEW_W + 200.0)
 
@@ -3627,6 +4397,16 @@ func _corridor_clear() -> bool:
 	return true
 
 
+func _hold_returning_pipes() -> void:
+	# Scroll keeps moving while an event hides new pipes. A pipe whose layout
+	# time has already passed would otherwise appear on top of the fish.
+	if spawn_index >= layout.size():
+		return
+	var screen_x := float(layout[spawn_index]["x"]) + RR.PLAYER_X - scroll
+	if screen_x < RR.VIEW_W + 80.0:
+		_shift_upcoming_pipes(RR.VIEW_W + 240.0)
+
+
 func _shift_upcoming_pipes(lead: float) -> void:
 	if spawn_index >= layout.size():
 		return
@@ -3649,6 +4429,8 @@ func _sync_events() -> void:
 	if now == GameplayEvents.State.HARPOON_WARNING and prev != GameplayEvents.State.HARPOON_ACTIVE and _harpoon_beat == 0:
 		_harpoon_round = 0
 		_begin_harpoon_warn()
+	elif now == GameplayEvents.State.DIVE_PENDING:
+		_begin_dive_approach()
 	elif now == GameplayEvents.State.DIVE_TRANSITION_IN:
 		if _dive_field == null:
 			_events.recover_swim("deep dive field missing")
@@ -3666,12 +4448,92 @@ func _sync_events() -> void:
 		var abandoned := _stage_was_abandoned(prev)
 		if abandoned:
 			_abandon_stage()
-		elif player and player.motion_lock:
+		else:
+			_end_special_fields()
+		if player and (player.motion_lock or player.swim_lock):
 			_restore_swim_physics()
+		if prev == GameplayEvents.State.SHARK_CLEANUP:
+			_shift_upcoming_pipes(RR.VIEW_W + 320.0)
+			if _mission_track and player != null and player.alive and not abandoned:
+				_note_mission_event_complete(DailyMissions.EVENT_SHARK)
+		if prev == GameplayEvents.State.CORAL_EXIT and _mission_track and player != null and player.alive and not abandoned:
+			_note_mission_event_complete(DailyMissions.EVENT_CORAL)
+		if prev == GameplayEvents.State.HARPOON_CLEANUP and _mission_track and player != null and player.alive and not abandoned:
+			_note_mission_event_complete(DailyMissions.EVENT_HARPOON)
+		_hold_returning_pipes()
 		if not abandoned:
 			_note_swim_window(prev)
+	elif now == GameplayEvents.State.SHARK_INTRO:
+		_begin_shark_intro()
+	elif now == GameplayEvents.State.SHARK_ACTIVE:
+		_begin_shark_active()
+	elif now == GameplayEvents.State.CORAL_PENDING:
+		_prepare_coral()
+	elif now == GameplayEvents.State.CORAL_INTRO:
+		_begin_coral("intro")
+	elif now == GameplayEvents.State.CORAL_ACTIVE:
+		if _mission_track:
+			_mission_corals_started += 1
+		_begin_coral("run")
+	elif now == GameplayEvents.State.CORAL_EXIT:
+		_begin_coral("exit")
 	elif now == GameplayEvents.State.GAME_OVER:
 		_halt_dive()
+		_end_special_fields()
+
+
+func _begin_dive_approach() -> void:
+	_dive_enter_fired = false
+	_dive_exit_fired = false
+	_shift_upcoming_pipes(RR.VIEW_W + 180.0)
+	if _dive_field:
+		_dive_field.begin_ambient()
+	var dive_n := maxi(_events.dive_number, 1) if _events else 1
+	if DiveCourse.profiles_ready():
+		DiveCourse.prepare_dive(dive_n, CourseBuilderScript.dive_seed(_active_course_seed(), dive_n))
+
+
+func _tick_dive_rings(delta: float) -> void:
+	if _dive_rings == null or _events == null:
+		return
+	if _events.state == GameplayEvents.State.DIVE_PENDING and _events.dive_approach_ready():
+		if not _dive_rings.visible:
+			_dive_rings.show_entrance()
+		_dive_rings.advance(delta)
+		if not _dive_enter_fired and _dive_rings.entrance_x() <= RR.PLAYER_X:
+			_dive_enter_fired = true
+			var at := player.position if player else Vector2(RR.PLAYER_X, 400.0)
+			_dive_rings.cross(true, at)
+			var sfx := get_node_or_null("/root/Sfx")
+			if sfx and sfx.has_method("play_coral_ring_in"):
+				sfx.play_coral_ring_in()
+			_events.notify_dive_entered()
+			_sync_events()
+	elif _events.state == GameplayEvents.State.DEEP_DIVE and _dive_field != null:
+		# The exit ring rides the dive scroll just past the final rock, so it
+		# rises into view instead of appearing on the fish at the 20s mark.
+		var exit_travel := _dive_field.last_travel() + 320.0
+		var ring_y := DeepDiveConfig.FISH_Y + exit_travel - _dive_field.course_scroll()
+		_dive_rings.advance(delta)
+		if _dive_field.last_travel() > 0.0 and ring_y <= RR.screen_bottom() + 80.0:
+			if not _dive_rings._shown_out:
+				_dive_rings.show_exit(ring_y)
+			else:
+				_dive_rings.follow_exit(ring_y)
+		if not _dive_exit_fired and _dive_field.final_rock_passed() and _dive_rings._shown_out and ring_y <= DeepDiveConfig.FISH_Y:
+			_dive_exit_fired = true
+			var at := player.position if player else Vector2(RR.VIEW_W * 0.5, DeepDiveConfig.FISH_Y)
+			_dive_rings.hold_exit()
+			_dive_rings.cross(false, at)
+			var sfx := get_node_or_null("/root/Sfx")
+			if sfx and sfx.has_method("play_coral_ring_out"):
+				sfx.play_coral_ring_out()
+			_events.notify_dive_exited()
+			_sync_events()
+	elif _events.state == GameplayEvents.State.DIVE_TRANSITION_IN or _events.state == GameplayEvents.State.DIVE_TRANSITION_OUT:
+		_dive_rings.advance(delta)
+	elif _events.state == GameplayEvents.State.NORMAL or _events.state == GameplayEvents.State.RESUME_SWIMMING:
+		_dive_rings.hide_rings()
 
 
 func _enter_dive_transition() -> void:
@@ -3704,18 +4566,24 @@ func _enter_dive_transition() -> void:
 
 
 func _enter_dive_play() -> void:
+	_dive_near_ids.clear()
 	if player:
 		_motion.reset(player.position.x)
 		player.hold_dive(1.0)
 	if _dive_field:
 		var dive_n := maxi(_events.dive_number, 1)
-		var seed := CourseBuilderScript.dive_seed(GameSession.course_seed, dive_n)
+		var seed := CourseBuilderScript.dive_seed(_active_course_seed(), dive_n)
 		# The intro already stored this course once the catalog was warm.
 		# A run that skipped those frames still builds this dive, not the
 		# whole catalog, and does not show a loading screen.
 		if DiveCourse.profiles_ready():
 			DiveCourse.prepare_dive(dive_n, seed)
 		_dive_field.start(dive_n, seed)
+		if _dive_coins:
+			var layout := EventRotation.LAYOUT_EVENTS
+			if _events != null:
+				layout = _events.rotation_layout
+			_dive_coins.begin(_dive_field.course_specs(), _active_course_seed(), layout, dive_n)
 	if _mission_track:
 		_mission_dives_entered += 1
 
@@ -3724,6 +4592,8 @@ func _enter_dive_outro() -> void:
 	_dive_leave_from = player.position if player else Vector2(RR.VIEW_W * 0.5, DeepDiveConfig.FISH_Y)
 	if _dive_field:
 		_dive_field.stop_and_clear()
+	if _dive_coins:
+		_dive_coins.stop_spawning()
 	if not _survived_cue:
 		_survived_cue = true
 		_cue("checkpoint")
@@ -3734,11 +4604,18 @@ func _enter_dive_outro() -> void:
 
 func _enter_swim_resume() -> void:
 	_restore_swim_physics()
-	_shift_upcoming_pipes(RR.VIEW_W + 200.0)
+	_shift_upcoming_pipes(RR.VIEW_W + 320.0)
 	if world:
 		world.set_depth_blend(0.0)
 	if _dive_field:
 		_dive_field.halt()
+	if _dive_coins:
+		_dive_coins.clear()
+	if _dive_rings:
+		_dive_rings.hide_rings()
+	var resume_sfx := get_node_or_null("/root/Sfx")
+	if resume_sfx and resume_sfx.has_method("stop_dive"):
+		resume_sfx.stop_dive()
 	if _dive_overlay:
 		_dive_overlay.hide_all()
 	if hud:
@@ -3746,6 +4623,7 @@ func _enter_swim_resume() -> void:
 	_set_dive_ghosts(false)
 	if _mission_track:
 		_mission_dives_completed += 1
+		_note_mission_event_complete(DailyMissions.EVENT_DIVE)
 	if _mission_track and not paused:
 		_set_mission_presentation("widget")
 
@@ -3764,6 +4642,11 @@ func _halt_dive() -> void:
 		world.set_depth_blend(0.0)
 	if _dive_field:
 		_dive_field.halt()
+	if _dive_coins:
+		_dive_coins.clear()
+	if _dive_rings:
+		_dive_rings.hide_rings()
+	_dive_near_ids.clear()
 	if _dive_overlay:
 		_dive_overlay.hide_all()
 	if hud:
@@ -3823,15 +4706,51 @@ func _update_dive_actor(delta: float) -> void:
 				_events.note_obstacles_dodged(cleared.x)
 				_note_mission_dodges(cleared.x, cleared.y)
 				if player.alive and _dive_field.take_hit():
+					var crash := get_node_or_null("/root/Sfx")
+					if crash and crash.has_method("play_dive_rock"):
+						crash.play_dive_rock()
 					if not _freeze_dive_hit():
 						player.kill()
+				elif player.alive:
+					_note_dive_near()
+			_tick_dive_coins(true)
 		GameplayEvents.State.DIVE_TRANSITION_OUT:
 			var u := _smoothstep(1.0 - turn)
 			player.position = _dive_leave_from.lerp(_swim_home, u)
 			if _dive_field:
 				_dive_field.tick(delta, DeepDiveConfig.FISH_Y)
+			_tick_dive_coins(false)
 		_:
 			player.position = _swim_home
+
+
+func _note_dive_near() -> void:
+	if _dive_field == null or player == null:
+		return
+	var reach := RR.FISH_HIT + 22.0
+	for obs in _dive_field._live:
+		if obs == null or not obs.active or obs.passed:
+			continue
+		var key := obs.get_instance_id()
+		if _dive_near_ids.has(key):
+			continue
+		if obs.overlaps_art(player.position.x, DeepDiveConfig.FISH_Y, reach):
+			_dive_near_ids[key] = true
+			var sfx := get_node_or_null("/root/Sfx")
+			if sfx and sfx.has_method("play_dive_near"):
+				sfx.play_dive_near()
+			return
+
+
+func _tick_dive_coins(collect: bool) -> void:
+	if _dive_coins == null:
+		return
+	var dive_scroll := 0.0
+	if _dive_field != null:
+		dive_scroll = _dive_field.course_scroll()
+	var gained := _dive_coins.tick(0.0, player, dive_scroll, collect)
+	for _coin in gained:
+		_grant_event_coin()
 
 
 func _present_dive() -> void:
@@ -3868,7 +4787,7 @@ func _route_dive_pointer(event: InputEvent) -> bool:
 	if not _events_on() or paused or finished:
 		return false
 	var diving := _events.steer_active()
-	var owned := diving or _events.suppresses_flap()
+	var owned := diving or _flap_suppressed()
 	if not owned:
 		return false
 	if event is InputEventScreenTouch:
@@ -3915,8 +4834,35 @@ func _note_mission_dodges(obstacles: int, mines: int) -> void:
 	_mission_mines += mines
 
 
+func _note_mission_event_coin() -> void:
+	if not _mission_track:
+		return
+	if _harpoon_event or (_shark_coins != null and _shark_coins._harpoon):
+		_mission_harpoon_coins += 1
+	elif _events_on() and _events.state == GameplayEvents.State.SHARK_ACTIVE:
+		_mission_shark_coins += 1
+	elif _events_on() and (_events.state == GameplayEvents.State.CORAL_ACTIVE or _events.state == GameplayEvents.State.CORAL_EXIT or _events.state == GameplayEvents.State.CORAL_INTRO):
+		_mission_coral_coins += 1
+	elif _events_on() and _events.state == GameplayEvents.State.DEEP_DIVE:
+		_mission_dive_coins += 1
+
+
+func _note_mission_event_complete(bit: int) -> void:
+	if not _mission_track:
+		return
+	if bit == DailyMissions.EVENT_HARPOON:
+		_mission_harpoons_completed += 1
+	elif bit == DailyMissions.EVENT_SHARK:
+		_mission_sharks_completed += 1
+	elif bit == DailyMissions.EVENT_CORAL:
+		_mission_corals_completed += 1
+	_mission_events_mask |= bit
+
+
 func _mission_dive_facts() -> Dictionary:
 	var seconds := mini(int(floorf(_mission_dive_seconds + 0.05)), _mission_dives_entered * 20)
+	var coral_seconds := mini(int(floorf(_mission_coral_seconds + 0.05)), _mission_corals_started * 20)
+	var completed := _mission_sharks_completed + _mission_harpoons_completed + _mission_corals_completed + _mission_dives_completed
 	return {
 		"dives_entered": _mission_dives_entered,
 		"dives_completed": _mission_dives_completed,
@@ -3926,6 +4872,22 @@ func _mission_dive_facts() -> Dictionary:
 		"lanes_right": _mission_lanes_right,
 		"obstacles": _mission_obstacles,
 		"mines": _mission_mines,
+		"sharks_started": _mission_sharks_started,
+		"sharks_completed": _mission_sharks_completed,
+		"sharks_dodged": _mission_sharks_dodged,
+		"shark_coins": _mission_shark_coins,
+		"harpoons_started": _mission_harpoons_started,
+		"harpoons_completed": _mission_harpoons_completed,
+		"harpoons_dodged": _mission_harpoons_dodged,
+		"harpoon_coins": _mission_harpoon_coins,
+		"corals_started": _mission_corals_started,
+		"corals_completed": _mission_corals_completed,
+		"coral_seconds": maxi(0, coral_seconds),
+		"coral_coins": _mission_coral_coins,
+		"dive_coins": _mission_dive_coins,
+		"events_completed": completed,
+		"events_mask": _mission_events_mask,
+		"events_run_kinds": DailyMissions.event_kind_count(_mission_events_mask),
 	}
 
 
