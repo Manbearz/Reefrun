@@ -106,6 +106,7 @@ const DailyAttemptScript := preload("res://scripts/daily_attempt.gd")
 const DailyTestModeScript := preload("res://scripts/daily_test_mode.gd")
 const ReferralRulesScript := preload("res://scripts/share/referral_rules.gd")
 const DailyMissionsScript := preload("res://scripts/daily_missions.gd")
+const MissionDiagScript := preload("res://scripts/mission_diagnostics.gd")
 const ReferralLinksScript := preload("res://scripts/share/referral_links.gd")
 const ConfigScript := preload("res://scripts/backend/supabase_config.gd")
 const AccountDeletion := preload("res://scripts/account/account_deletion.gd")
@@ -1456,6 +1457,7 @@ func remember_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coi
 	var entered := int(dive.get("dives_entered", 0))
 	if not DailyMissionsScript.valid_run_id(run_id) or not DailyMissionsScript.accept_run(pipes, seconds, gameplay_coins, entered, dive) or not DailyMissionsScript.accept_dive(pipes, dive):
 		push_warning("[missions] run not counted pipes=%d seconds=%d coins=%d" % [pipes, seconds, gameplay_coins])
+		MissionDiagScript.saved("REJECTED on phone, not saved: pipes=%d seconds=%d coins=%d" % [pipes, seconds, gameplay_coins])
 		return
 	var owner := _owner_for_new_pending()
 	var mission_date := DailyChallengeScript.challenge_date_from_unix(int(Time.get_unix_time_from_system()))
@@ -1474,6 +1476,10 @@ func remember_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coi
 			_save()
 	elif _save_dirty:
 		_save()
+	if DailyMissionsScript.contains_run(pending_mission_runs, run_id):
+		MissionDiagScript.saved("run queued on phone for upload (pipes=%d coins=%d)" % [pipes, gameplay_coins])
+	elif DailyMissionsScript.contains_run(pending_mission_hold, run_id):
+		MissionDiagScript.saved("queue full; run held on phone")
 	if not upload:
 		return
 	var backend := get_node_or_null("/root/Backend")
@@ -1500,7 +1506,9 @@ func drop_mission_run(run_id: String) -> void:
 func apply_mission_board(board: Dictionary) -> int:
 	if not bool(board.get("ok", false)):
 		return 0
+	var previous := mission_board
 	mission_board = DailyMissionsScript.settle_board(mission_board, board)
+	MissionDiagScript.board_applied(previous, board, mission_board)
 	mission_board["fetched_ticks"] = Time.get_ticks_msec()
 	var server_now := int(mission_board.get("server_now", 0))
 	if server_now > 0:

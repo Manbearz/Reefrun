@@ -158,7 +158,12 @@ func _specials() -> bool:
 	var saved_seed: int = session.course_seed
 	session.match_mode = session.MODE_UNLIMITED
 	session.practice_daily = false
-	session.course_seed = 1
+	# Unlimited runs the four-event cycle. This loop has no rendered frames for
+	# the coral or shark builds, so pick a course that opens with harpoon and dive.
+	var seed := 1
+	while not (EventRotation.order(seed, 2).has("harpoon") and EventRotation.order(seed, 2).has("dive")):
+		seed += 1
+	session.course_seed = seed
 	var game = load("res://scenes/game/game.tscn").instantiate()
 	game.debug_skip_ready = true
 	game.set_process(false)

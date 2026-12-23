@@ -59,6 +59,10 @@ func _fallback_layout(challenge_id: String) -> int:
 	var live: Dictionary = session.current_challenge()
 	if str(live.get("challenge_id", "")) != challenge_id:
 		return 0
+	# This client plays the four-event course on Daily even while production
+	# still publishes layout 5. Ghosts have to match the course being played.
+	if challenge_id.begins_with("daily:"):
+		return GhostRunScript.LAYOUT_EVENTS
 	return int(live.get("dive_layout_version", live.get("layout_version", 0)))
 
 
@@ -74,8 +78,9 @@ func collect_reals(course_seed: int, local_player_id: String, local_run_id: Stri
 			if session != null:
 				var live: Dictionary = session.current_challenge()
 				if str(live.get("challenge_id", "")) == challenge_id:
-					challenge["dive_layout_version"] = int(live.get("dive_layout_version", 0))
-					challenge["layout_version"] = int(live.get("dive_layout_version", live.get("layout_version", 0)))
+					var played := GhostRunScript.LAYOUT_EVENTS if challenge_id.begins_with("daily:") else int(live.get("dive_layout_version", 0))
+					challenge["dive_layout_version"] = played
+					challenge["layout_version"] = played
 	for run in _runs_from_repo(course_seed, challenge_id):
 		if not _accept_real(run, course_seed, local_player_id, local_run_id, seen, challenge):
 			continue

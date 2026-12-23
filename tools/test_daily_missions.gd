@@ -117,7 +117,7 @@ func _test_deep_dive_missions() -> bool:
 		"obstacles": 6,
 		"mines": 1,
 	}
-	if Missions.accept_dive(20, dive) or not Missions.accept_dive(30, dive):
+	if Missions.accept_dive(10, dive) or not Missions.accept_dive(20, dive):
 		return false
 	if Missions.accept_dive(30, {"dives_entered": 1, "dives_completed": 0, "obstacles": 2, "mines": 3}):
 		return false
@@ -373,9 +373,9 @@ func _test_long_runs() -> bool:
 		return false
 	if Missions.accept_run(5000, 12000, 1001, 166) or Missions.accept_run(20001, 30000, 0):
 		return false
-	if Missions.accept_run(5000, 12000, 1000, 167):
+	if Missions.accept_run(5000, 12000, 1000, 334):
 		return false
-	if Missions.accept_dive(5000, {"dives_entered": 167, "dives_completed": 0, "dive_seconds": 0, "lane_changes": 0, "lanes_left": 0, "lanes_right": 0, "obstacles": 0, "mines": 0}):
+	if Missions.accept_dive(5000, {"dives_entered": 334, "dives_completed": 0, "dive_seconds": 0, "lane_changes": 0, "lanes_left": 0, "lanes_right": 0, "obstacles": 0, "mines": 0}):
 		return false
 	if Missions.accept_run(80, 1801, 0) or not Missions.accept_run(80, 1800, 16):
 		return false

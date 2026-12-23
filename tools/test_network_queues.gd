@@ -259,9 +259,10 @@ func _test_missions_and_finalize(session, backend) -> void:
 	_check("mission_auth_failure_keeps_pending", net.calls.size() == calls and session.pending_mission_runs.size() == 1)
 	_sign(backend, session, "player-queue-a")
 	session.pending_mission_runs = [{"id": "mission-run-bad", "pipes": 4, "seconds": 10, "coins": 0, "player_id": "player-queue-b", "mission_date": "2026-12-03"}]
-	calls = net.calls.size()
+	calls = _url_count(net, "record_unlimited_mission_run")
+	# The board may still refresh. Another player's run must not be uploaded.
 	await backend.flush_daily_missions()
-	_check("mission_identity_mismatch_is_not_submitted", net.calls.size() == calls and session.pending_mission_runs.size() == 1)
+	_check("mission_identity_mismatch_is_not_submitted", _url_count(net, "record_unlimited_mission_run") == calls and session.pending_mission_runs.size() == 1)
 	session.pending_finalizes = []
 	session.remember_pending_finalize("attempt-queue-1", 15, "REEF")
 	session.remember_pending_finalize("attempt-queue-2", 9, "REEF")

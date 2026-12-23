@@ -61,9 +61,17 @@ static func gameplay_payload(picked_up: int, _ad_bonus: int) -> int:
 
 
 static func scheduled_dives(pipes: int) -> int:
+	# Production's Deep Dive recorder still uses the layout 5 cadence.
 	if pipes < 30:
 		return 0
 	return 1 + int((pipes - 30) / 30.0)
+
+
+static func event_dive_cap(pipes: int) -> int:
+	# The four-event cycle can open a Deep Dive after the first 15 pipes.
+	if pipes < 15:
+		return 0
+	return 1 + int((pipes - 15) / 15.0)
 
 
 static func survival_limit(pipes: int, dives_entered: int, timed_events: int = 0) -> int:
@@ -101,7 +109,7 @@ static func accept_run(pipes: int, seconds: int, coins: int, dives_entered: int 
 		return false
 	if pipes > 0 and seconds < pipes - 1:
 		return false
-	if dives_entered < 0 or dives_entered > scheduled_dives(pipes):
+	if dives_entered < 0 or dives_entered > event_dive_cap(pipes):
 		return false
 	var slack := timed_events(facts)
 	if pipes < 80 and seconds > survival_limit(pipes, dives_entered, slack):
@@ -136,11 +144,7 @@ static func accept_dive(pipes: int, dive: Dictionary) -> bool:
 	var right := int(dive.get("lanes_right", 0))
 	var obstacles := int(dive.get("obstacles", 0))
 	var mines := int(dive.get("mines", 0))
-	if entered < 0 or entered > scheduled_dives(pipes) or completed < 0 or completed > entered:
-		return false
-	if pipes < 30 and entered > 0:
-		return false
-	if pipes < 60 and entered > 1:
+	if entered < 0 or entered > event_dive_cap(pipes) or completed < 0 or completed > entered:
 		return false
 	if dive_seconds < 0 or dive_seconds > entered * 20:
 		return false

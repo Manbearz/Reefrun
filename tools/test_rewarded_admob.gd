@@ -676,7 +676,7 @@ func _test_att_policy(mobile_source: String) -> void:
 	var died := game_source.substr(died_at, persist_at - died_at)
 	var watch := game_source.substr(game_source.find("func _begin_death_watch"), 900)
 	var release := game_source.substr(game_source.find("func _release_death_and_nudge"), 420)
-	var persist_fn := game_source.substr(persist_at, 700)
+	var persist_fn := game_source.substr(persist_at, game_source.find("\nfunc ", persist_at + 1) - persist_at)
 	_check("offer_paints_before_ad_request", show.find("offer_visible") != -1 and show.find("offer_visible") < show.find("nudge_offer_load") and game_source.contains("const DEATH_CARD_DELAY := 0.22") and died.contains("_begin_death_watch()") and not died.contains("_persist_death_result") and not died.contains("record_run(") and watch.contains("set_load_hold(true)") and persist_fn.find("begin_save_batch") != -1 and persist_fn.find("begin_save_batch") < persist_fn.find("record_run(") and persist_fn.find("record_run(") < persist_fn.find("end_save_batch") and release.find("_end_death_hold()") != -1 and release.find("_end_death_hold()") < release.find("nudge_offer_load") and game_source.contains("[death] frame n=%d"))
 	var physics_at := game_source.find("func _physics_process")
 	var physics_end := game_source.find("\nfunc ", physics_at + 1)

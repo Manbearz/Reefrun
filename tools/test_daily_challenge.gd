@@ -151,17 +151,26 @@ func _test_ghost_filter() -> bool:
 	bad_physics.physics_version = 99
 	var bad_seed = _real(challenge, "other_e", "real-e", "Eve", flaps)
 	bad_seed.course_seed = seed + 1
+	# A replay of the old reef cannot be played on the four-event Daily course.
+	var old_course = _real(challenge, "other_f", "real-f", "Fay", flaps)
+	old_course.course_version = RR.COURSE_VERSION
+	old_course.layout_version = 0
+	old_course.version = GhostRunScript.VERSION
 	filler.bank.save_run(mine)
 	filler.bank.save_run(good)
 	filler.bank.save_run(dup)
 	filler.bank.save_run(wrong)
 	filler.bank.save_run(bad_physics)
 	filler.bank.save_run(bad_seed)
+	filler.bank.save_run(old_course)
+	var played := challenge.duplicate()
+	played["layout_version"] = GhostRunScript.LAYOUT_EVENTS
 	var compat_ok: bool = (
-		DailyChallengeScript.ghost_compatible(good, challenge)
-		and not DailyChallengeScript.ghost_compatible(wrong, challenge)
-		and not DailyChallengeScript.ghost_compatible(bad_seed, challenge)
-		and not DailyChallengeScript.ghost_compatible(bad_physics, challenge)
+		DailyChallengeScript.ghost_compatible(good, played)
+		and not DailyChallengeScript.ghost_compatible(wrong, played)
+		and not DailyChallengeScript.ghost_compatible(bad_seed, played)
+		and not DailyChallengeScript.ghost_compatible(bad_physics, played)
+		and not DailyChallengeScript.ghost_compatible(old_course, played)
 	)
 	var layout: Array = CourseBuilderScript.generate(seed)["layout"]
 	var picked: Array = filler.fill_competitors(seed, layout, "local_me", "", cid)
@@ -176,7 +185,9 @@ func _test_ghost_filter() -> bool:
 			ids[run.run_id] = true
 		if run.player_id == "local_me" or run.challenge_id != cid or run.course_seed != seed:
 			ok = false
-		if run.physics_version != RR.PHYSICS_VERSION or run.course_version != RR.COURSE_VERSION:
+		if run.physics_version != RR.PHYSICS_VERSION or run.course_version != GhostRunScript.COURSE_VERSION_EVENTS:
+			ok = false
+		if run.layout_version != GhostRunScript.LAYOUT_EVENTS:
 			ok = false
 		if run.source == GhostRunScript.SOURCE_REAL:
 			real_n += 1
@@ -346,7 +357,9 @@ func _real(challenge: Dictionary, player_id: String, run_id: String, p_name: Str
 	var run = GhostRunScript.new()
 	run.challenge_id = str(challenge["challenge_id"])
 	run.course_seed = int(challenge["course_seed"])
-	run.course_version = RR.COURSE_VERSION
+	run.course_version = GhostRunScript.COURSE_VERSION_EVENTS
+	run.layout_version = GhostRunScript.LAYOUT_EVENTS
+	run.version = GhostRunScript.VERSION_HOLDS
 	run.physics_version = RR.PHYSICS_VERSION
 	run.display_name = p_name
 	run.player_name = p_name

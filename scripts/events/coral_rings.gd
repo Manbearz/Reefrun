@@ -95,6 +95,10 @@ func hide_rings() -> void:
 		_in_art.visible = false
 	if _out_art:
 		_out_art.visible = false
+	for bubble in _in_bubbles:
+		bubble.visible = false
+	for bubble in _out_bubbles:
+		bubble.visible = false
 
 
 # Start the crossing once. y is the fish height, so the ripple leaves from

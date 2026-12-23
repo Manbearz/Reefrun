@@ -17,6 +17,7 @@ const RunCelebrationsScript := preload("res://scripts/run_celebrations.gd")
 const SharkFieldScript := preload("res://scripts/events/shark_field.gd")
 const CoralFieldScript := preload("res://scripts/events/coral_field.gd")
 const EventLabPanelScript := preload("res://scripts/events/event_lab_panel.gd")
+const MissionDiagScript := preload("res://scripts/mission_diagnostics.gd")
 
 const SHARE_CARD_CROP_H := 798
 const SHARE_PLACE_RECT := Rect2(700, 398, 300, 100)
@@ -44,6 +45,7 @@ var paused := false
 var scroll := 0.0
 var spawn_index := 0
 var score := 0
+var _swim_pipes := 0
 var overlay: CanvasLayer
 var _mission_layer: CanvasLayer
 var pause_layer: CanvasLayer
@@ -136,6 +138,8 @@ var _coins: Array[Sprite2D] = []
 var _coin_pool: Array[Sprite2D] = []
 var _run_coins := 0
 var _standing_paid := false
+# Rank coins go to the wallet, never to mission coin totals.
+var _standing_bonus_coins := 0
 var _coin_reward: CanvasLayer
 var _coin_reward_handed := false
 var _coin_warm_usec := -1
@@ -865,10 +869,14 @@ func _begin_run() -> void:
 	if _celebrations:
 		_celebrations.on_run_started()
 	_standing_paid = false
+	_standing_bonus_coins = 0
 	_coin_reward_handed = false
 	if _coin_reward and is_instance_valid(_coin_reward):
 		_coin_reward.reset()
 	started = true
+	if world:
+		world.clear_bubbles()
+		world.set_ambient_bubbles(true)
 	# Locked for this swim. Practice and diagnostic swims stay out of mission
 	# progress. Daily and Unlimited both record a legitimate swim.
 	_mission_track = _mission_run_allowed()
@@ -891,6 +899,7 @@ func _begin_run() -> void:
 			_set_mission_presentation("widget")
 	else:
 		_set_mission_presentation("hidden")
+	MissionDiagScript.run_started(_mission_run_id, _mission_track, GameSession.match_mode, GameSession.mission_board)
 	if GameSession.match_mode == GameSession.MODE_DAILY:
 		print("[daily] gameplay run_started seed=%d pipes=%d" % [GameSession.course_seed, layout.size()])
 	match_tick = 0
@@ -1327,8 +1336,31 @@ func _cull_pipes() -> void:
 		var pair := pipes[i]
 		if pair.position.x < cutoff:
 			pipes.remove_at(i)
+			_retire_pipe(pair)
+	_sweep_stale_pipe_visuals()
+
+
+func _retire_pipe(pair: PipePair) -> void:
+	if pair == null:
+		return
+	if pair.visual:
+		pair.visual.position = pair.position
+	pair.deactivate()
+	if not _pipe_pool.has(pair):
+		_pipe_pool.append(pair)
+
+
+func _sweep_stale_pipe_visuals() -> void:
+	var live := {}
+	for pair in pipes:
+		live[pair.get_instance_id()] = true
+		if pair.visual and pair.visual.position != pair.position:
+			pair.visual.position = pair.position
+	for pair in _pipe_pool:
+		if pair == null or live.has(pair.get_instance_id()):
+			continue
+		if pair.active or (pair.visual != null and pair.visual.visible):
 			pair.deactivate()
-			_pipe_pool.append(pair)
 
 
 func _guide_ghosts() -> void:
@@ -1397,6 +1429,7 @@ func _collect_coins() -> void:
 		_release_coin(spr)
 		if collected:
 			_run_coins += 1
+			_note_mission_diag("pipe coin")
 			if not GameSession.practice_daily and not EventLab.engaged():
 				GameSession.add_coins(1)
 			Sfx.play("coin", -10.0)
@@ -1413,10 +1446,13 @@ func _score_pipes() -> void:
 			pair.scored = true
 			if player.alive:
 				score += 1
+				_swim_pipes += 1
+				_note_mission_diag("pipe passed")
 				player.pipes_cleared = score
 				Sfx.play("checkpoint", -10.0)
 				if _events_on():
-					_events.note_pipes_passed(score)
+					# Event score is not a pipe. The scheduler counts scored pipes only.
+					_events.note_pipes_passed(_swim_pipes)
 				if _swim_probe != null:
 					_swim_probe.note_pipe()
 
@@ -1504,6 +1540,7 @@ func _grant_standing_bonus(remaining: int) -> void:
 	if bonus <= 0:
 		return
 	_run_coins += bonus
+	_standing_bonus_coins = bonus
 	GameSession.add_coins(bonus)
 	hud.set_coins(_run_coins)
 
@@ -1534,6 +1571,8 @@ func _on_player_died() -> void:
 		_synced_state = _events.state
 		_halt_dive()
 		_end_special_fields()
+	if world:
+		world.set_ambient_bubbles(false)
 	_death_log("halt", death_usec)
 	Sfx.play_death(-10.0)
 	RewardedAds.mark_timing("death")
@@ -1576,7 +1615,7 @@ func _persist_death_result() -> void:
 	_ghost_write_pending = true
 	_death_log("ghost_deferred", started)
 	if _mission_track:
-		GameSession.remember_mission_run(_mission_run_id, score, int(_mission_seconds), _run_coins, _mission_dive_facts())
+		GameSession.remember_mission_run(_mission_run_id, _swim_pipes, int(_mission_seconds), _mission_coins(), _mission_dive_facts())
 	_death_log("missions", started)
 	GameSession.record_run(score, _death_persist_rank, _death_persist_remaining, true, _mission_run_id if _mission_track else "")
 	_death_log("record", started)
@@ -1596,7 +1635,7 @@ func _flush_captured_death() -> void:
 	var started := Time.get_ticks_usec()
 	GameSession.begin_save_batch()
 	if _mission_track:
-		GameSession.stage_mission_run(_mission_run_id, score, int(_mission_seconds), _run_coins, _mission_dive_facts())
+		GameSession.stage_mission_run(_mission_run_id, _swim_pipes, int(_mission_seconds), _mission_coins(), _mission_dive_facts())
 	GameSession.record_run(score, _death_persist_rank, _death_persist_remaining, false, _mission_run_id if _mission_track else "")
 	GameSession.end_save_batch()
 	_death_flush_usec = Time.get_ticks_usec() - started
@@ -3144,6 +3183,7 @@ func _apply_dive_test_course() -> void:
 	if spawn_index < layout.size():
 		scroll = maxf(0.0, float(layout[spawn_index]["x"]) - RR.VIEW_W - 160.0)
 	score = pipe
+	_swim_pipes = pipe
 	if player:
 		player.pipes_cleared = score
 	if _events:
@@ -3918,7 +3958,7 @@ func _score_coral_progress() -> void:
 
 func _grant_event_coin() -> void:
 	_run_coins += 1
-	_note_mission_event_coin()
+	_note_mission_diag(_note_mission_event_coin())
 	if not GameSession.practice_daily and not EventLab.engaged():
 		GameSession.add_coins(1)
 	Sfx.play("coin", -10.0)
@@ -4097,9 +4137,14 @@ func _silence_specials() -> void:
 
 
 func _clear_corridor_for_lab() -> void:
+	# Move the collision body and the drawn pipe together, then retire both.
+	# Leaving the visual behind is what made a pipe stay on screen after an event.
 	for pair in pipes:
 		pair.position.x = scroll - 420.0
+		if pair.visual:
+			pair.visual.position = pair.position
 		pair.scored = true
+	_cull_pipes()
 	_shift_upcoming_pipes(RR.VIEW_W + 240.0)
 
 
@@ -4220,10 +4265,11 @@ func _setup_deep_dive() -> void:
 	if not GameplayEvents.applies_to(GameSession.match_mode, GameSession.practice_daily):
 		return
 	_events = GameplayEvents.new()
-	if EventLab.engaged():
-		_events.use_rotation(_active_course_seed(), EventRotation.LAYOUT_EVENTS)
-	elif _daily_events_layout() >= EventRotation.LAYOUT_EVENTS:
-		_events.use_rotation(_active_course_seed(), EventRotation.LAYOUT_EVENTS)
+	# Daily and Unlimited both use the four-event cycle. The course seed keeps
+	# the shuffled bag, pipe gaps, obstacles, and coins the same for every player.
+	# Production still publishes layout 5, so claims stay on that layout until
+	# an approved server cutover. The client course itself no longer waits.
+	_events.use_rotation(_active_course_seed(), EventRotation.LAYOUT_EVENTS)
 	_shark_field = SharkFieldScript.new()
 	_shark_field.name = "SharkField"
 	add_child(_shark_field)
@@ -4354,6 +4400,8 @@ func _abandon_stage() -> void:
 	_harpoon_stall = 0.0
 	_halt_dive()
 	_end_special_fields()
+	if world:
+		world.clear_bubbles()
 	if _shark_coins:
 		_shark_coins.clear()
 	if _dive_coins:
@@ -4426,6 +4474,9 @@ func _sync_events() -> void:
 		return
 	var prev := _synced_state
 	_synced_state = now
+	if world:
+		var swimming := now == GameplayEvents.State.NORMAL or now == GameplayEvents.State.RESUME_SWIMMING
+		world.set_ambient_bubbles(swimming)
 	if now == GameplayEvents.State.HARPOON_WARNING and prev != GameplayEvents.State.HARPOON_ACTIVE and _harpoon_beat == 0:
 		_harpoon_round = 0
 		_begin_harpoon_warn()
@@ -4461,6 +4512,9 @@ func _sync_events() -> void:
 		if prev == GameplayEvents.State.HARPOON_CLEANUP and _mission_track and player != null and player.alive and not abandoned:
 			_note_mission_event_complete(DailyMissions.EVENT_HARPOON)
 		_hold_returning_pipes()
+		_cull_pipes()
+		if course:
+			course.position.x = -scroll
 		if not abandoned:
 			_note_swim_window(prev)
 	elif now == GameplayEvents.State.SHARK_INTRO:
@@ -4500,7 +4554,7 @@ func _tick_dive_rings(delta: float) -> void:
 		if not _dive_rings.visible:
 			_dive_rings.show_entrance()
 		_dive_rings.advance(delta)
-		if not _dive_enter_fired and _dive_rings.entrance_x() <= RR.PLAYER_X:
+		if not _dive_enter_fired and _dive_rings.entrance_x() <= RR.PLAYER_X and _corridor_clear():
 			_dive_enter_fired = true
 			var at := player.position if player else Vector2(RR.PLAYER_X, 400.0)
 			_dive_rings.cross(true, at)
@@ -4834,17 +4888,42 @@ func _note_mission_dodges(obstacles: int, mines: int) -> void:
 	_mission_mines += mines
 
 
-func _note_mission_event_coin() -> void:
+func _note_mission_event_coin() -> String:
+	# Every event coin must be classified. An unclassified one makes the run
+	# fail validation and none of its progress is recorded.
 	if not _mission_track:
-		return
+		return "event coin"
+	# Harpoon and Shark coins stay collectible while their event cleans up.
+	# The current event is checked first: the coin field stays in harpoon mode
+	# after a Harpoon event, and that must not claim later event coins.
+	if _events_on() and (_events.state == GameplayEvents.State.SHARK_ACTIVE or _events.state == GameplayEvents.State.SHARK_CLEANUP):
+		_mission_shark_coins += 1
+		return "shark coin"
+	if _events_on() and (_events.state == GameplayEvents.State.CORAL_ACTIVE or _events.state == GameplayEvents.State.CORAL_EXIT or _events.state == GameplayEvents.State.CORAL_INTRO):
+		_mission_coral_coins += 1
+		return "coral coin"
+	if _events_on() and _events.state == GameplayEvents.State.DEEP_DIVE:
+		_mission_dive_coins += 1
+		return "dive coin"
 	if _harpoon_event or (_shark_coins != null and _shark_coins._harpoon):
 		_mission_harpoon_coins += 1
-	elif _events_on() and _events.state == GameplayEvents.State.SHARK_ACTIVE:
-		_mission_shark_coins += 1
-	elif _events_on() and (_events.state == GameplayEvents.State.CORAL_ACTIVE or _events.state == GameplayEvents.State.CORAL_EXIT or _events.state == GameplayEvents.State.CORAL_INTRO):
-		_mission_coral_coins += 1
-	elif _events_on() and _events.state == GameplayEvents.State.DEEP_DIVE:
-		_mission_dive_coins += 1
+		return "harpoon coin"
+	return "unclassified event coin"
+
+
+func _mission_coins() -> int:
+	return maxi(0, _run_coins - _standing_bonus_coins)
+
+
+func _note_mission_diag(kind: String) -> void:
+	if MissionDiagScript.enabled():
+		MissionDiagScript.action(kind, _swim_pipes, int(_mission_seconds), _mission_coins(), _mission_dive_facts())
+
+
+# Mission uploads wait only for an active swim. The lobby and the result card
+# share this scene, and holding them there left the board a run behind.
+func mission_sync_safe() -> bool:
+	return not started or finished
 
 
 func _note_mission_event_complete(bit: int) -> void:
@@ -4857,6 +4936,8 @@ func _note_mission_event_complete(bit: int) -> void:
 	elif bit == DailyMissions.EVENT_CORAL:
 		_mission_corals_completed += 1
 	_mission_events_mask |= bit
+	var names := {DailyMissions.EVENT_HARPOON: "Harpoon", DailyMissions.EVENT_DIVE: "Deep Dive", DailyMissions.EVENT_SHARK: "Shark Attack", DailyMissions.EVENT_CORAL: "Coral Caverns"}
+	_note_mission_diag("%s survived" % names.get(bit, "event"))
 
 
 func _mission_dive_facts() -> Dictionary:

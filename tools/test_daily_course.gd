@@ -285,9 +285,28 @@ func _shared_dives() -> bool:
 		and unlimited.get("_dive_overlay") != null
 	)
 	if armed:
-		daily_events.note_pipes_passed(90)
-		unlimited_events.note_pipes_passed(90)
-		armed = daily_events.fired_log == unlimited_events.fired_log and _log_has(daily_events.fired_log, "dive:")
+		# Layout 6 starts an event every 15 pipes and ignores a score jump while
+		# that event is still queued. Both modes must fire the same seeded order.
+		var passed := 0
+		for _slot in 4:
+			passed += 15
+			daily_events.note_pipes_passed(passed)
+			unlimited_events.note_pipes_passed(passed)
+			daily_events.set_corridor_clear(true)
+			unlimited_events.set_corridor_clear(true)
+			daily_events.set_coral_ready(true)
+			unlimited_events.set_coral_ready(true)
+			daily_events.tick(1.0 / 60.0)
+			unlimited_events.tick(1.0 / 60.0)
+			daily_events.debug_force_state(GameplayEvents.State.NORMAL)
+			unlimited_events.debug_force_state(GameplayEvents.State.NORMAL)
+		armed = (
+			daily_events.fired_log == unlimited_events.fired_log
+			and daily_events.fired_log.size() == 4
+			and _log_has(daily_events.fired_log, "dive:")
+			and int(daily_events.rotation_layout) == EventRotation.LAYOUT_EVENTS
+			and int(unlimited_events.rotation_layout) == EventRotation.LAYOUT_EVENTS
+		)
 	var field: Node = daily.get("_dive_field")
 	if armed and field != null:
 		armed = bool(field.get("_prepared"))

@@ -309,8 +309,8 @@ func _practice_stays_local(session: Node) -> void:
 
 func _daily_challenge() -> Dictionary:
 	var made := DailyChallenge.make(DAY, true, 0)
-	made["challenge_id"] = DailyChallenge.layout_challenge_id(DAY, RR.COURSE_VERSION, RR.PHYSICS_VERSION, 6)
-	made["dive_layout_version"] = 6
+	made["challenge_id"] = DailyChallenge.layout_challenge_id(DAY, RR.COURSE_VERSION, RR.PHYSICS_VERSION, 5)
+	made["dive_layout_version"] = 5
 	made["attempt_id"] = "local-daily-events"
 	return made
 

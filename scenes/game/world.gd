@@ -6,12 +6,33 @@ var _ground_a: Sprite2D
 var _ground_b: Sprite2D
 var _ceiling: Area2D
 var _floor: Area2D
+const BUBBLE_POOL := 15
+const BUBBLE_FADE_IN := 0.4
+const BUBBLE_FADE_OUT := 0.55
+# Single bubbles cropped from the existing bubbles_small sheet.
+const BUBBLE_REGIONS: Array[Rect2] = [
+	Rect2(28, 1, 32, 33),
+	Rect2(54, 38, 46, 44),
+	Rect2(1, 53, 30, 40),
+	Rect2(38, 93, 40, 40),
+]
+
 var _bubbles: Array[Sprite2D] = []
+var _bubble_art: Array[AtlasTexture] = []
 var _bubble_x := PackedFloat32Array()
 var _bubble_y := PackedFloat32Array()
 var _bubble_speed := PackedFloat32Array()
 var _bubble_phase := PackedFloat32Array()
-var _bubble_wobble := PackedFloat32Array()
+var _bubble_drift := PackedFloat32Array()
+var _bubble_age := PackedFloat32Array()
+var _bubble_life := PackedFloat32Array()
+var _bubble_scale := PackedFloat32Array()
+var _bubble_alpha := PackedFloat32Array()
+var _bubble_on := PackedByteArray()
+var _bubbles_live := false
+var _bubble_rng := RandomNumberGenerator.new()
+var _bubble_group_wait := 0.6
+var _last_bubble_x := -999.0
 var _last_scroll := 0.0
 var _bg_layer: CanvasLayer
 var _bg: Sprite2D
@@ -151,51 +172,138 @@ func follow(scroll: float) -> void:
 
 
 func tick_decor(delta: float) -> void:
-	var drift := _scroll - _last_scroll
 	_last_scroll = _scroll
-	var top := RR.PLAY_TOP - 70.0
-	var bot := RR.screen_bottom() + 50.0
-	var span := bot - top
+	var top := RR.PLAY_TOP - 28.0
 	for i in _bubbles.size():
-		_bubble_phase[i] += delta
+		if _bubble_on[i] == 0:
+			continue
+		_bubble_age[i] += delta
+		_bubble_phase[i] += delta * 1.7
 		_bubble_y[i] -= _bubble_speed[i] * delta
-		_bubble_y[i] -= 96.0 * _depth_blend * delta
-		_bubble_y[i] -= _dive_fall * 0.45 * delta
-		_bubble_x[i] -= drift * 0.28
-		if _bubble_y[i] < top:
-			_bubble_y[i] += span
-			_bubble_x[i] = fmod(_bubble_x[i] + RR.VIEW_W * 1.4, RR.VIEW_W + 80.0) - 40.0
-		if _bubble_x[i] < -50.0:
-			_bubble_x[i] += RR.VIEW_W + 100.0
-		elif _bubble_x[i] > RR.VIEW_W + 50.0:
-			_bubble_x[i] -= RR.VIEW_W + 100.0
-		var wobble := sin(_bubble_phase[i]) * _bubble_wobble[i]
-		_bubbles[i].position = Vector2(_bubble_x[i] + wobble, _bubble_y[i])
+		_bubble_x[i] += _bubble_drift[i] * delta
+		var fade := 1.0
+		if _bubble_age[i] < BUBBLE_FADE_IN:
+			fade = _bubble_age[i] / BUBBLE_FADE_IN
+		var left := _bubble_life[i] - _bubble_age[i]
+		if left < BUBBLE_FADE_OUT:
+			fade = minf(fade, maxf(left, 0.0) / BUBBLE_FADE_OUT)
+		if _bubble_y[i] < top + 70.0:
+			fade = minf(fade, maxf(_bubble_y[i] - top, 0.0) / 70.0)
+		var spr := _bubbles[i]
+		spr.scale = Vector2.ONE * _bubble_scale[i]
+		spr.modulate = Color(1, 1, 1, _bubble_alpha[i] * fade)
+		var wobble := sin(_bubble_phase[i]) * 7.0
+		spr.position = Vector2(_bubble_x[i] + wobble, _bubble_y[i])
+		if _bubble_age[i] >= _bubble_life[i] or _bubble_y[i] < top or fade <= 0.01:
+			_retire_bubble(i)
+	if _bubbles_live:
+		_bubble_group_wait -= delta
+		if _bubble_group_wait <= 0.0:
+			_spawn_bubble_group()
+			_bubble_group_wait = _bubble_rng.randf_range(0.5, 2.5)
 	_tick_shark(delta)
+
+
+func set_ambient_bubbles(on: bool) -> void:
+	_bubbles_live = on
+	if not on:
+		clear_bubbles()
+	else:
+		_bubble_group_wait = _bubble_rng.randf_range(0.35, 0.9)
+
+
+func clear_bubbles() -> void:
+	for i in _bubbles.size():
+		_retire_bubble(i)
+	_bubble_group_wait = _bubble_rng.randf_range(0.4, 1.1)
 
 
 func _build_bubbles() -> void:
 	var tex := Sprites.tex("bubbles_small")
 	if tex == null:
 		return
-	var rng := RandomNumberGenerator.new()
-	rng.randomize()
-	for i in 12:
+	_bubble_rng.randomize()
+	for region in BUBBLE_REGIONS:
+		var art := AtlasTexture.new()
+		art.atlas = tex
+		art.region = region
+		art.filter_clip = true
+		_bubble_art.append(art)
+	for i in BUBBLE_POOL:
 		var spr := Sprite2D.new()
-		spr.texture = tex
+		spr.texture = _bubble_art[0]
 		spr.centered = true
 		spr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-		spr.z_index = 3
-		spr.scale = Vector2.ONE * rng.randf_range(0.22, 0.48)
-		spr.modulate = Color(1, 1, 1, rng.randf_range(0.42, 0.72))
+		# World sits behind the course. Local z stays under pipes and the fish.
+		spr.z_index = 2
+		spr.z_as_relative = true
+		spr.visible = false
+		spr.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		add_child(spr)
 		_bubbles.append(spr)
-		_bubble_x.append(rng.randf_range(-20.0, RR.VIEW_W + 20.0))
-		_bubble_y.append(rng.randf_range(RR.PLAY_TOP, RR.VIEW_H))
-		_bubble_speed.append(rng.randf_range(18.0, 42.0))
-		_bubble_phase.append(rng.randf() * TAU)
-		_bubble_wobble.append(rng.randf_range(6.0, 16.0))
-		spr.position = Vector2(_bubble_x[i], _bubble_y[i])
+		_bubble_x.append(0.0)
+		_bubble_y.append(0.0)
+		_bubble_speed.append(0.0)
+		_bubble_phase.append(0.0)
+		_bubble_drift.append(0.0)
+		_bubble_age.append(0.0)
+		_bubble_life.append(0.0)
+		_bubble_scale.append(0.4)
+		_bubble_alpha.append(0.0)
+		_bubble_on.append(0)
+	_bubble_group_wait = _bubble_rng.randf_range(0.4, 1.0)
+
+
+func _spawn_bubble_group() -> void:
+	if _bubble_art.is_empty():
+		return
+	var count := _bubble_rng.randi_range(1, 3)
+	var x := _bubble_rng.randf_range(42.0, RR.VIEW_W - 42.0)
+	if absf(x - _last_bubble_x) < 64.0:
+		x = fmod(x + _bubble_rng.randf_range(80.0, 170.0), RR.VIEW_W - 84.0) + 42.0
+	_last_bubble_x = x
+	var base_y := _bubble_rng.randf_range(RR.PLAY_TOP + 70.0, RR.screen_bottom() - 48.0)
+	for _n in count:
+		var slot := _free_bubble()
+		if slot < 0:
+			return
+		_spawn_bubble(slot, x, base_y)
+
+
+func _free_bubble() -> int:
+	for i in _bubbles.size():
+		if _bubble_on[i] == 0:
+			return i
+	return -1
+
+
+func _spawn_bubble(i: int, group_x: float, group_y: float) -> void:
+	var art := _bubble_art[_bubble_rng.randi_range(0, _bubble_art.size() - 1)]
+	var draw_h := _bubble_rng.randf_range(14.0, 28.0)
+	var region_h := maxf(art.region.size.y, 1.0)
+	_bubble_x[i] = clampf(group_x + _bubble_rng.randf_range(-16.0, 16.0), 28.0, RR.VIEW_W - 28.0)
+	_bubble_y[i] = clampf(group_y + _bubble_rng.randf_range(-18.0, 22.0), RR.PLAY_TOP + 36.0, RR.screen_bottom() - 24.0)
+	_bubble_speed[i] = _bubble_rng.randf_range(28.0, 62.0)
+	_bubble_phase[i] = _bubble_rng.randf() * TAU
+	_bubble_drift[i] = _bubble_rng.randf_range(-10.0, 10.0)
+	_bubble_age[i] = 0.0
+	_bubble_life[i] = _bubble_rng.randf_range(2.0, 4.0)
+	_bubble_scale[i] = draw_h / region_h
+	_bubble_alpha[i] = _bubble_rng.randf_range(0.42, 0.78)
+	_bubble_on[i] = 1
+	var spr := _bubbles[i]
+	spr.texture = art
+	spr.visible = true
+	spr.scale = Vector2.ONE * _bubble_scale[i]
+	spr.modulate = Color(1, 1, 1, 0.0)
+	spr.position = Vector2(_bubble_x[i], _bubble_y[i])
+
+
+func _retire_bubble(i: int) -> void:
+	_bubble_on[i] = 0
+	if i < _bubbles.size():
+		_bubbles[i].visible = false
+		_bubbles[i].modulate.a = 0.0
 
 
 func _build_shark() -> void:

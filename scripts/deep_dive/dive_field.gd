@@ -66,6 +66,7 @@ func prepare() -> void:
 		spr.z_index = -1
 		spr.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		spr.position = Vector2(36.0 if i % 2 == 0 else RR.VIEW_W - 36.0, 120.0 + float(i) * 130.0)
+		spr.visible = false
 		add_child(spr)
 		_decor.append(spr)
 		_decor_y.append(spr.position.y)
@@ -103,6 +104,9 @@ func begin_ambient() -> void:
 	prepare()
 	DiveAssets.finish()
 	_bind_decor()
+	# The approach still shows pipes. Edge bubble columns stay hidden until
+	# the dive itself starts, otherwise they sit frozen on the left and right.
+	_show_decor(false)
 	visible = true
 
 
@@ -121,6 +125,8 @@ func start(dive_number: int, seed: int) -> void:
 	_speed = DeepDiveConfig.DEEP_DIVE_SPEED
 	_running = true
 	_clearing = false
+	_reset_decor()
+	_show_decor(true)
 	_prev_fish_x = -1.0
 	_hit_obs = null
 	freeze_text = ""
@@ -139,6 +145,7 @@ func halt() -> void:
 	_clearing = false
 	_hit = false
 	_release_all()
+	_show_decor(false)
 	visible = false
 	if _wash:
 		_wash.color.a = 0.0
@@ -479,12 +486,25 @@ func _focus_decor(id: String) -> void:
 
 
 func _restore_decor() -> void:
+	_show_decor(true)
+
+
+func _show_decor(show: bool) -> void:
 	for i in _decor.size():
 		var spr := _decor[i]
-		spr.visible = true
-		if spr.texture == null:
+		spr.visible = show
+		if not show or spr.texture == null:
 			continue
 		spr.position.x = DiveAssets.decor_anchor_x(i, spr.texture, spr.scale.x)
+
+
+func _reset_decor() -> void:
+	var span := RR.screen_bottom() + 220.0
+	for i in _decor.size():
+		_decor_y[i] = 120.0 + float(i) * 130.0
+		if _decor_y[i] > span:
+			_decor_y[i] = fmod(_decor_y[i], span)
+		_decor[i].position.y = roundf(_decor_y[i])
 
 
 func _tick_decor(step: float) -> void:

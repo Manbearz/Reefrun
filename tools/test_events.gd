@@ -78,7 +78,16 @@ func _check_layout_split() -> void:
 	var nxt := GameplayEvents.new()
 	nxt.use_rotation(4242, EventRotation.LAYOUT_EVENTS)
 	nxt.set_corridor_clear(true)
-	nxt.note_pipes_passed(60)
+	nxt.set_coral_ready(true)
+	var passed := 0
+	for _event in 4:
+		for _pipe in 15:
+			passed += 1
+			nxt.note_pipes_passed(passed)
+		nxt.tick(1.0 / 60.0)
+		if nxt.state != GameplayEvents.State.NORMAL:
+			nxt.recover_swim("test cycle")
+		nxt.tick(1.0 / 60.0)
 	var kinds: PackedStringArray = PackedStringArray()
 	for entry in nxt.fired_log:
 		kinds.append(str(entry).split(":")[0])
@@ -86,16 +95,13 @@ func _check_layout_split() -> void:
 	for index in 4:
 		expected.append(EventRotation.kind_at(4242, index))
 	_check("layout6_follows_bag", kinds == expected, "%s vs %s" % [kinds, expected])
-	var pipes: PackedStringArray = PackedStringArray()
-	for entry in nxt.fired_log:
-		pipes.append(str(entry).split(":")[1])
-	_check("layout6_keeps_spacing", pipes == PackedStringArray(["15", "30", "45", "60"]), str(pipes))
+	_check("layout6_waits_for_fifteen", nxt.fired_log.size() == 4 and nxt.cycle_pipes == 0, str(nxt.fired_log))
 	var daily := GameplayEvents.new()
 	daily.use_rotation(DailyChallenge.derive_seed("2026-12-18"), EventRotation.LAYOUT_EVENTS)
 	var other := GameplayEvents.new()
 	other.use_rotation(DailyChallenge.derive_seed("2026-12-18"), EventRotation.LAYOUT_EVENTS)
-	daily.note_pipes_passed(60)
-	other.note_pipes_passed(60)
+	daily.note_pipes_passed(15)
+	other.note_pipes_passed(15)
 	_check("daily_seed_matches", daily.fired_log == other.fired_log)
 	var fast := GameplayEvents.new()
 	fast.use_rotation(11, EventRotation.LAYOUT_EVENTS)

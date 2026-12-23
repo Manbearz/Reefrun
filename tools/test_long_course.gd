@@ -330,21 +330,31 @@ func _test_schedule(game) -> bool:
 	var ev: GameplayEvents = game._events
 	if ev == null or ev.state != GameplayEvents.State.NORMAL or not ev.pipes_allowed():
 		return false
+	if int(ev.rotation_layout) != EventRotation.LAYOUT_EVENTS:
+		push_error("[long-course] unlimited stayed off the four-event cycle")
+		return false
 	var seen := {}
-	for key in ev.fired_log:
+	var kinds := {}
+	var order := EventRotation.order(int(game._active_course_seed()), ev.fired_log.size(), EventRotation.LAYOUT_EVENTS)
+	for index in ev.fired_log.size():
+		var key := str(ev.fired_log[index])
 		if seen.has(key):
 			push_error("[long-course] duplicate stage %s" % key)
 			return false
 		seen[key] = true
-	for i in 7:
-		var harpoon := "harpoon:%d" % DeepDiveConfig.harpoon_pipe(i)
-		var dive := "dive:%d" % DeepDiveConfig.dive_pipe(i)
-		if not seen.has(harpoon) or not seen.has(dive):
-			push_error("[long-course] missing %s / %s survived=%d" % [harpoon, dive, ev.dives_survived])
+		var parts := key.split(":")
+		var pipe := int(parts[1]) if parts.size() == 2 else -1
+		var previous := 0 if index == 0 else int(str(ev.fired_log[index - 1]).split(":")[1])
+		# Pipes already on screen can still score while an event is finishing.
+		# The next event waits for 15 counted pipes after the counter resets.
+		if parts.size() != 2 or parts[0] != order[index] or pipe < previous + 15 or (index == 0 and pipe != 15):
+			push_error("[long-course] unexpected stage %s" % key)
 			return false
-	if seen.has("harpoon:%d" % DeepDiveConfig.harpoon_pipe(7)):
+		kinds[parts[0]] = true
+	if ev.fired_log.size() < 8 or kinds.size() != 4:
+		push_error("[long-course] short event cycle %s survived=%d" % [str(ev.fired_log), ev.dives_survived])
 		return false
-	return ev.dives_survived == 7 and int(game.score) >= UNLIMITED_TARGET and game.pipes.size() > 0
+	return ev.dives_survived > 0 and int(game.score) >= UNLIMITED_TARGET and game.pipes.size() > 0
 
 
 func _boot(mode: String, seed: int):

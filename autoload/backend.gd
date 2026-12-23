@@ -20,6 +20,7 @@ const DailyMissionRepoScript := preload("res://scripts/backend/daily_mission_rep
 const DailyMissionsScript := preload("res://scripts/daily_missions.gd")
 const GhostBankScript := preload("res://scripts/ghost_bank.gd")
 const ReferralRulesScript := preload("res://scripts/share/referral_rules.gd")
+const MissionDiagScript := preload("res://scripts/mission_diagnostics.gd")
 
 signal signed_in(user_id: String)
 signal identity_ready
@@ -1161,7 +1162,7 @@ func _process(_delta: float) -> void:
 		_mission_sync_ticks = now
 		return
 	var due := now - _mission_sync_ticks >= MISSION_SYNC_MSEC
-	if not _pre_match_network_allowed():
+	if not _mission_sync_allowed():
 		if due:
 			_mission_deferred = true
 		return
@@ -1216,6 +1217,17 @@ func _pre_match_network_allowed() -> bool:
 	if tree == null or tree.current_scene == null:
 		return true
 	return not gameplay_blocks_mission_sync(str(tree.current_scene.scene_file_path))
+
+
+# Missions also upload from the game scene while no swim is running: the
+# lobby board and the result card, including every Unlimited retry.
+func _mission_sync_allowed() -> bool:
+	if _force_mission_block:
+		return false
+	if _pre_match_network_allowed():
+		return true
+	var scene := get_tree().current_scene
+	return scene != null and scene.has_method("mission_sync_safe") and bool(scene.mission_sync_safe())
 
 
 func _remember_ghost_upload(run) -> bool:
@@ -1834,8 +1846,10 @@ func _mission_run_has_event_facts(run: Dictionary) -> bool:
 
 
 func flush_daily_missions() -> void:
-	if not _pre_match_network_allowed():
+	if not _mission_sync_allowed():
 		_mission_deferred = true
+		if not GameSession.pending_mission_runs.is_empty():
+			MissionDiagScript.request("upload held: swim in progress")
 		return
 	if _mission_busy:
 		_mission_flush_again = true
@@ -1846,6 +1860,8 @@ func flush_daily_missions() -> void:
 			daily_missions_changed.emit()
 		return
 	if not has_session():
+		if not GameSession.pending_mission_runs.is_empty():
+			MissionDiagScript.error("no signed-in session; queued runs are waiting")
 		if GameSession.mission_board.is_empty():
 			# Sealed tests will not sign in. A live build still waits for auth.
 			mission_note = "error" if OS.get_environment("REEFRUN_SEAL_NETWORK") == "1" else "loading"
@@ -1860,6 +1876,7 @@ func flush_daily_missions() -> void:
 	var stopped := false
 	var record_error := false
 	var sent := 0
+	var waiting := 0
 	for run in pending:
 		if typeof(run) != TYPE_DICTIONARY:
 			continue
@@ -1868,8 +1885,10 @@ func flush_daily_missions() -> void:
 		var run_id := str(run.get("id", ""))
 		var owner := str(run.get("player_id", "")).strip_edges()
 		if owner != "" and not owner.begins_with("local_") and auth.user_id != owner:
+			MissionDiagScript.error("a queued run belongs to another player and is not uploaded")
 			continue
 		if int(_mission_wait.get(run_id, 0)) > int(Time.get_unix_time_from_system()):
+			waiting += 1
 			continue
 		var pipes := int(run.get("pipes", 0))
 		var seconds := int(run.get("seconds", 0))
@@ -1886,7 +1905,11 @@ func flush_daily_missions() -> void:
 			# that signature so pipe and dive missions keep recording until the
 			# event arguments are deployed. Event-only progress waits for that
 			# migration and is not written as zero on a dropped run.
-			push_warning("[missions] event recorder missing; retrying run %s with Deep Dive arguments" % run_id)
+			push_warning("[missions] event recorder missing; retrying run %s pipes=%d with Deep Dive arguments" % [run_id, pipes])
+			if _mission_run_has_event_facts(run):
+				push_warning("[missions] run %s omitted event facts from the upload; production cannot store Harpoon, Shark Attack, or Coral Caverns progress yet" % run_id)
+			if _missions.dive_facts_reduced(pipes, run):
+				push_warning("[missions] run %s dive facts were fitted to the live recorder pipes=%d entered=%d" % [run_id, pipes, int(run.get("dives_entered", 0))])
 			result = await _authed_request(
 				"POST",
 				_missions.record_url(),
@@ -1915,16 +1938,24 @@ func flush_daily_missions() -> void:
 		if typeof(data) == TYPE_DICTIONARY:
 			reason = str(data.get("reason", ""))
 			accepted = bool(data.get("ok", false))
+		MissionDiagScript.request("record run pipes=%d coins=%d -> HTTP %d %s" % [pipes, coins, int(result.get("status", 0)), "accepted" if accepted else reason])
+		if not accepted and reason != "duplicate":
+			MissionDiagScript.error("record run HTTP %d %s %s" % [int(result.get("status", 0)), reason, str(result.get("error", ""))])
 		if used_legacy and reason == "rejected" and pipes > 80:
 			push_warning("[missions] server still rejects runs above 80 pipes; run %s stayed pending" % run_id)
 			mission_note = "error"
 			record_error = true
 			continue
 		if reason == "rejected" or reason == "duplicate" or accepted:
+			if reason == "rejected":
+				push_warning("[missions] server rejected run %s pipes=%d seconds=%d coins=%d dives=%d; the queued run was dropped" % [run_id, pipes, seconds, coins, int(run.get("dives_entered", 0))])
+			elif accepted:
+				print("[missions] recorded run=%s pipes=%d coins=%d queued_dives=%d queued_events=%d" % [run_id, pipes, coins, int(run.get("dives_entered", 0)), int(run.get("events_completed", 0))])
 			GameSession.drop_mission_run(str(run.get("id", "")))
 			if accepted:
 				GameSession.apply_mission_board(data)
 			continue
+		push_warning("[missions] record failed run=%s status=%d reason=%s" % [run_id, int(result.get("status", 0)), reason])
 		var status := int(result.get("status", 0))
 		var wait := int(result.get("retry_after", 0))
 		if wait > 0:
@@ -1937,9 +1968,13 @@ func flush_daily_missions() -> void:
 		mission_note = "error"
 		record_error = true
 		continue
-	if not stopped and (sent > 0 or pending.is_empty()):
+	# Rows that cannot upload here (another player's) must not freeze the board.
+	if not stopped and (sent > 0 or waiting == 0):
 		var board_result: Dictionary = await _authed_request("POST", _missions.board_url(), "{}", true, false)
 		var board: Variant = board_result.get("data", {})
+		MissionDiagScript.request("get_daily_missions -> HTTP %d" % int(board_result.get("status", 0)))
+		if not bool(board_result.get("ok", false)):
+			MissionDiagScript.error("get_daily_missions HTTP %d %s" % [int(board_result.get("status", 0)), str(board_result.get("error", ""))])
 		if bool(board_result.get("ok", false)) and typeof(board) == TYPE_DICTIONARY and bool(board.get("ok", false)):
 			GameSession.apply_mission_board(board)
 			if not record_error:

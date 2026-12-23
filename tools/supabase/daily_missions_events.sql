@@ -14,6 +14,10 @@
 --   still count when the run ends in a death.
 --   The same (player_id, run_id) cannot add progress twice. A repeated claim
 --   stays idempotent on (player_id, mission_date, slot).
+--   Deep Dive credit follows the client four-event cycle: the first dive can
+--   open after 15 pipes, then one more dive for every further 15 pipes.
+--   The live 12-argument recorder still uses the older pipe-30 cadence. This
+--   file is what replaces that rule. Do not apply it until it is approved.
 --
 -- What this does not change
 --   Existing progress, claims, coin balances, Daily Challenge, leaderboards,
@@ -582,22 +586,25 @@ create or replace function public.record_unlimited_mission_run(
 	p_lanes_right integer,
 	p_obstacles integer,
 	p_mines integer,
-	p_sharks_started integer default 0,
-	p_sharks_completed integer default 0,
-	p_sharks_dodged integer default 0,
-	p_shark_coins integer default 0,
-	p_harpoons_started integer default 0,
-	p_harpoons_completed integer default 0,
-	p_harpoons_dodged integer default 0,
-	p_harpoon_coins integer default 0,
-	p_corals_started integer default 0,
-	p_corals_completed integer default 0,
-	p_coral_seconds integer default 0,
-	p_coral_coins integer default 0,
-	p_dive_coins integer default 0,
-	p_events_completed integer default 0,
-	p_events_mask integer default 0,
-	p_events_run_kinds integer default 0
+	-- No defaults here. A default would let the 4 and 12 argument calls that
+	-- shipped builds still make match this function too, and Postgres would
+	-- refuse them as "not unique".
+	p_sharks_started integer,
+	p_sharks_completed integer,
+	p_sharks_dodged integer,
+	p_shark_coins integer,
+	p_harpoons_started integer,
+	p_harpoons_completed integer,
+	p_harpoons_dodged integer,
+	p_harpoon_coins integer,
+	p_corals_started integer,
+	p_corals_completed integer,
+	p_coral_seconds integer,
+	p_coral_coins integer,
+	p_dive_coins integer,
+	p_events_completed integer,
+	p_events_mask integer,
+	p_events_run_kinds integer
 ) returns jsonb
 language plpgsql
 security definer
@@ -618,8 +625,8 @@ begin
 	if uid is null then
 		return pg_catalog.jsonb_build_object('ok', false, 'reason', 'not_authenticated');
 	end if;
-	if p_pipes is not null and p_pipes >= 30 then
-		scheduled_dives := 1 + (p_pipes - 30) / 30;
+	if p_pipes is not null and p_pipes >= 15 then
+		scheduled_dives := 1 + (p_pipes - 15) / 15;
 	end if;
 	event_coin_total := coalesce(p_shark_coins, 0) + coalesce(p_coral_coins, 0) + coalesce(p_dive_coins, 0) + coalesce(p_harpoon_coins, 0);
 	timed_events := coalesce(p_sharks_started, 0) + coalesce(p_corals_started, 0) + coalesce(p_harpoons_started, 0);

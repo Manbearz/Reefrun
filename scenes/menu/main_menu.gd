@@ -7,6 +7,7 @@ const DailyTestModeScript := preload("res://scripts/daily_test_mode.gd")
 const MenuPromptScript := preload("res://scripts/menu_prompt.gd")
 const ArtPromptScript := preload("res://scripts/art_prompt.gd")
 const PublicLinksScript := preload("res://scripts/public_links.gd")
+const MissionDiagScript := preload("res://scripts/mission_diagnostics.gd")
 # The gear stays centered where the original 40px icon sat inside a 72px target.
 # The drawn icon is 64px. The hit target stays put so the corner does not move.
 const SETTINGS_ICON := 64.0
@@ -184,6 +185,10 @@ var _editor_test_row: Control
 var _event_test_row: Control
 var _diag_collapsed := false
 var _diag_bar: Control
+var _mission_diag_row: Control
+var _mission_diag_label: Label
+var _mission_diag_body: Control
+var _mission_diag_toggle: Button
 var _diag_collapse: Button
 var _diag_expand: Button
 var _editor_test_announced := false
@@ -2145,6 +2150,7 @@ func _build_mode_overlay() -> void:
 	_modes.add_child(_mode_reset)
 	_build_editor_daily_test_controls()
 	_build_event_test_controls()
+	_build_mission_diagnostics()
 	_layout_mode_overlay()
 
 
@@ -2195,6 +2201,7 @@ func _layout_mode_overlay() -> void:
 	_layout_daily_fish()
 	_layout_editor_daily_test()
 	_layout_event_tests()
+	_layout_mission_diagnostics()
 	_layout_diag_bar()
 	_layout_mode_status()
 
@@ -2478,6 +2485,121 @@ func _layout_event_tests() -> void:
 	_event_test_row.size = Vector2(width, height)
 
 
+# Temporary mission tracking readout (scripts/mission_diagnostics.gd). It joins
+# the collapsible diagnostics, and is the only section on a TestFlight phone.
+func _build_mission_diagnostics() -> void:
+	if not MissionDiagScript.enabled() or _mission_diag_row != null:
+		return
+	var panel := PanelContainer.new()
+	panel.name = "MissionDiagnostics"
+	panel.z_index = 510
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color(0.04, 0.1, 0.16, 0.97)
+	box.set_content_margin_all(8)
+	panel.add_theme_stylebox_override("panel", box)
+	var column := VBoxContainer.new()
+	panel.add_child(column)
+	var title_row := HBoxContainer.new()
+	column.add_child(title_row)
+	var title := Label.new()
+	title.text = "MISSION DIAGNOSTICS"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_row.add_child(title)
+	_mission_diag_toggle = Button.new()
+	_mission_diag_toggle.name = "MissionDiagToggle"
+	_mission_diag_toggle.text = "SHOW"
+	_mission_diag_toggle.focus_mode = Control.FOCUS_NONE
+	_mission_diag_toggle.custom_minimum_size = Vector2(120, 44)
+	_mission_diag_toggle.pressed.connect(_toggle_mission_diagnostics)
+	title_row.add_child(_mission_diag_toggle)
+	var alone := _editor_test_row == null and _event_test_row == null
+	if alone:
+		title_row.add_child(_make_diag_chevron(true, _collapse_diagnostics))
+		# A phone keeps the normal menu until the tester opens the section.
+		_diag_collapsed = true
+	var body := VBoxContainer.new()
+	body.visible = false
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(body)
+	_mission_diag_body = body
+	var actions := HBoxContainer.new()
+	body.add_child(actions)
+	for entry in [["REFRESH", _refresh_mission_diagnostics], ["COPY", _copy_mission_diagnostics]]:
+		var button := Button.new()
+		button.text = entry[0]
+		button.focus_mode = Control.FOCUS_NONE
+		button.custom_minimum_size = Vector2(140, 44)
+		button.pressed.connect(entry[1])
+		actions.add_child(button)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	body.add_child(scroll)
+	_mission_diag_label = Label.new()
+	_mission_diag_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mission_diag_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mission_diag_label.add_theme_font_size_override("font_size", 18)
+	scroll.add_child(_mission_diag_label)
+	var timer := Timer.new()
+	timer.wait_time = 1.0
+	timer.autostart = true
+	timer.timeout.connect(_update_mission_diagnostics)
+	panel.add_child(timer)
+	add_child(panel)
+	_mission_diag_row = panel
+	_ensure_diag_bar()
+
+
+func _toggle_mission_diagnostics() -> void:
+	_mission_diag_body.visible = not _mission_diag_body.visible
+	_mission_diag_toggle.text = "CLOSE" if _mission_diag_body.visible else "SHOW"
+	_layout_mission_diagnostics()
+	_update_mission_diagnostics()
+
+
+func _update_mission_diagnostics() -> void:
+	if _mission_diag_body == null or not _mission_diag_body.is_visible_in_tree():
+		return
+	var backend := get_node_or_null("/root/Backend")
+	if backend:
+		_mission_diag_label.text = MissionDiagScript.report(GameSession, backend)
+
+
+func _refresh_mission_diagnostics() -> void:
+	var backend := get_node_or_null("/root/Backend")
+	if backend:
+		backend.refresh_daily_missions()
+	_update_mission_diagnostics()
+
+
+func _copy_mission_diagnostics() -> void:
+	DisplayServer.clipboard_set(_mission_diag_label.text)
+
+
+func _layout_mission_diagnostics() -> void:
+	if _mission_diag_row == null:
+		return
+	_mission_diag_row.visible = not _diag_collapsed
+	_mission_diag_row.mouse_filter = Control.MOUSE_FILTER_IGNORE if _diag_collapsed else Control.MOUSE_FILTER_STOP
+	if _diag_collapsed:
+		return
+	var screen := RR.screen_size()
+	var insets := RR.display_insets(screen)
+	var top := 8.0 + insets.y
+	var open := _mission_diag_body.visible
+	if not open:
+		# Closed, it sits under whichever test panels are showing.
+		for row in [_editor_test_row, _event_test_row]:
+			if row != null and row.visible:
+				top = maxf(top, row.position.y + row.size.y + 8.0)
+		top = minf(top, screen.y - 72.0 - insets.w)
+	var width := maxf(screen.x - 16.0, 280.0)
+	var height := screen.y - top - 8.0 - insets.w if open else 60.0
+	_mission_diag_row.position = Vector2(8, top)
+	_mission_diag_row.size = Vector2(width, height)
+
+
 func _editor_daily_debug_allowed() -> bool:
 	return OS.has_feature("editor") and not OS.has_feature("template")
 
@@ -2608,13 +2730,14 @@ func _expand_diagnostics() -> void:
 func _apply_diag_collapse() -> void:
 	_layout_editor_daily_test()
 	_layout_event_tests()
+	_layout_mission_diagnostics()
 	_layout_diag_bar()
 
 
 func _ensure_diag_bar() -> void:
 	if _diag_bar != null:
 		return
-	if _editor_test_row == null and _event_test_row == null:
+	if _editor_test_row == null and _event_test_row == null and _mission_diag_row == null:
 		return
 	var bar := PanelContainer.new()
 	bar.name = "DiagnosticsCollapsed"
@@ -2647,7 +2770,7 @@ func _layout_diag_bar() -> void:
 	_diag_bar.mouse_filter = Control.MOUSE_FILTER_STOP if _diag_collapsed else Control.MOUSE_FILTER_IGNORE
 	if not _diag_collapsed:
 		return
-	_diag_bar.position = Vector2(8, 8)
+	_diag_bar.position = Vector2(8, 8.0 + RR.display_insets(RR.screen_size()).y)
 	_diag_bar.size = Vector2(228, 56)
 
 

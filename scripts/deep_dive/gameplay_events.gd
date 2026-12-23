@@ -64,6 +64,8 @@ var schedule_seed := 1
 var slot_index := 0
 var next_slot_pipe := EventRotation.SLOT_FIRST
 var slot_stride := EventRotation.SLOT_STRIDE
+var cycle_pipes := 0
+var counting_pipes := true
 var schedule_events := true
 var shark_number := 0
 var coral_number := 0
@@ -102,6 +104,8 @@ func reset() -> void:
 	slot_index = 0
 	next_slot_pipe = EventRotation.SLOT_FIRST
 	slot_stride = EventRotation.SLOT_STRIDE
+	cycle_pipes = 0
+	counting_pipes = true
 	schedule_events = true
 	shark_number = 0
 	coral_number = 0
@@ -121,10 +125,16 @@ func note_pipes_passed(count: int) -> void:
 	while pipes_passed < count:
 		pipes_passed += 1
 		if rotation_layout >= EventRotation.LAYOUT_EVENTS and schedule_events:
-			if pipes_passed == next_slot_pipe:
-				_enqueue(EventRotation.kind_at(schedule_seed, slot_index), pipes_passed)
-				slot_index += 1
-				next_slot_pipe += slot_stride
+			# The cycle counts normal pipes only. A queued or active event
+			# freezes the counter so leftover corridor pipes and event score
+			# cannot start a second event.
+			if counting_pipes and state == State.NORMAL and _queue.is_empty():
+				cycle_pipes += 1
+				if cycle_pipes >= next_slot_pipe:
+					_enqueue(EventRotation.kind_at(schedule_seed, slot_index), pipes_passed)
+					slot_index += 1
+					next_slot_pipe = slot_stride
+					counting_pipes = false
 		else:
 			if pipes_passed == next_harpoon_pipe:
 				_enqueue("harpoon", pipes_passed)
@@ -222,6 +232,8 @@ func tick(delta: float) -> void:
 
 
 func pipes_allowed() -> bool:
+	if not _queue.is_empty():
+		return false
 	return state == State.NORMAL or state == State.RESUME_SWIMMING
 
 
@@ -335,6 +347,8 @@ func use_rotation(seed: int, layout: int, stride: int = EventRotation.SLOT_STRID
 	schedule_seed = seed if seed != 0 else 1
 	slot_stride = maxi(stride, 1)
 	slot_index = 0
+	cycle_pipes = 0
+	counting_pipes = true
 	next_slot_pipe = 2 if stride < EventRotation.SLOT_STRIDE else EventRotation.SLOT_FIRST
 	next_harpoon_pipe = 1000000
 	next_dive_pipe = 1000000
@@ -463,7 +477,10 @@ func _advance(delta: float) -> void:
 		State.DIVE_PENDING:
 			if _corridor:
 				# The entrance ring is still swimming in. The dive starts when
-				# the fish crosses it.
+				# the fish crosses it, and only while the corridor is still clear.
+				# Scroll keeps moving during the approach, so a pipe can enter
+				# after the first clear check. Freezing then would leave that pipe
+				# on the fish.
 				if not _dive_approach:
 					_dive_approach = true
 					phase_time = 0.0
@@ -471,6 +488,11 @@ func _advance(delta: float) -> void:
 					phase_time += delta
 					if phase_time >= CORRIDOR_LIMIT:
 						recover_swim("deep dive entrance ring did not arrive")
+			elif _dive_approach:
+				# A pipe rolled back into the lane. Keep swimming until it leaves.
+				phase_time += delta
+				if phase_time >= CORRIDOR_LIMIT:
+					recover_swim("deep dive corridor filled before the entrance")
 			else:
 				phase_time += delta
 				if phase_time >= CORRIDOR_LIMIT:
@@ -538,6 +560,8 @@ func _advance(delta: float) -> void:
 				# The intro still waits until the meshes are ready.
 				if phase_time >= CORRIDOR_LIMIT and _coral_ready:
 					recover_swim("coral caverns waited too long for a clear corridor")
+				elif phase_time >= CORRIDOR_LIMIT * 2.0 and not _coral_ready:
+					recover_swim("coral caverns did not finish building")
 		State.CORAL_INTRO:
 			phase_time += delta
 			if phase_time >= CORAL_INTRO_SECS:
@@ -567,4 +591,14 @@ func _enter_state(next: int) -> void:
 	var prev := state
 	state = next
 	token += 1
+	if (
+		rotation_layout >= EventRotation.LAYOUT_EVENTS
+		and schedule_events
+		and (next == State.NORMAL or next == State.RESUME_SWIMMING)
+		and prev != State.NORMAL
+		and prev != State.RESUME_SWIMMING
+		and prev != State.GAME_OVER
+	):
+		cycle_pipes = 0
+		counting_pipes = _queue.is_empty()
 	state_changed.emit(prev, next)
