@@ -24,6 +24,9 @@
 --   and ghosts. A day that already has a mission set keeps that set.
 --   New missions join the rotation on the next Eastern date with no set.
 
+-- One transaction: if any statement fails, nothing changes.
+begin;
+
 alter table public.mission_definitions drop constraint if exists mission_definitions_id_check;
 alter table public.mission_definitions drop constraint if exists mission_definitions_rule_check;
 
@@ -838,6 +841,15 @@ end;
 $fn$;
 
 revoke all on function public.reefrun_event_kind_count(integer) from public, anon, authenticated;
+revoke all on function public.reefrun_mission_snapshot(
+	text,
+	integer, integer, integer, integer, integer, integer,
+	integer, integer, integer, integer, integer, integer,
+	integer, integer, integer, integer, integer, integer,
+	integer[],
+	integer, integer, integer, integer, integer, integer, integer,
+	integer, integer, integer, integer, integer, integer
+) from public, anon, authenticated;
 revoke all on function public.reefrun_daily_mission_board(uuid) from public, anon, authenticated;
 revoke all on function public.claim_daily_mission(text) from public, anon, authenticated;
 revoke all on function public.record_unlimited_mission_run(text, integer, integer, integer) from public, anon, authenticated;
@@ -878,6 +890,8 @@ grant execute on function public.record_unlimited_mission_run(
 ) to authenticated;
 
 notify pgrst, 'reload schema';
+
+commit;
 
 select
 	count(*) filter (where id between 91 and 131) as event_missions,

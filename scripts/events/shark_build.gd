@@ -12,6 +12,7 @@ var _attempt := 0
 var _attempts := 10
 var _stream := 1
 var _candidate: Dictionary = {}
+var _job: Dictionary = {}
 var _fly: Dictionary = {}
 var _rate := 0
 var _ready := false
@@ -31,6 +32,7 @@ func begin(seed: int, difficulty: int, event_index: int, overlap: bool) -> void:
 	_ready = false
 	_result = {}
 	_candidate = {}
+	_job = {}
 	_fly = {}
 	_rate = 0
 	_next_candidate()
@@ -61,7 +63,13 @@ func step(budget_usec: int) -> void:
 	var started := Time.get_ticks_usec()
 	while not _ready and Time.get_ticks_usec() - started < budget_usec:
 		if _candidate.is_empty():
-			_next_candidate()
+			if _job.is_empty():
+				_next_candidate()
+			elif SharkPattern.build_step(_job, budget_usec - (Time.get_ticks_usec() - started)):
+				_candidate = _job["pattern"]
+				_job = {}
+				_rate = 0
+				_fly = SharkPattern.fly_begin(_candidate, 1.0 / 60.0)
 			continue
 		var status := SharkPattern.fly_step(_fly, 1800)
 		if status == 0:
@@ -78,7 +86,7 @@ func step(budget_usec: int) -> void:
 			_attempt += 1
 			_candidate = {}
 			continue
-		if not SharkPattern.passes(_candidate):
+		if not SharkPattern.passes_without_flight(_candidate):
 			_attempt += 1
 			_candidate = {}
 			continue
@@ -95,9 +103,7 @@ func _next_candidate() -> void:
 	var lanes := SharkPattern.attack_ys()
 	var stride := 13 if _overlap else 17
 	var scale := 1.0 if _overlap else 1.0 + float(_attempt) * 0.06
-	_candidate = SharkPattern.build_candidate(_stream + _attempt * stride, _level, lanes, scale, _overlap)
-	_rate = 0
-	_fly = SharkPattern.fly_begin(_candidate, 1.0 / 60.0)
+	_job = SharkPattern.candidate_begin(_stream + _attempt * stride, _level, lanes, scale, _overlap)
 
 
 func _fallback() -> Dictionary:

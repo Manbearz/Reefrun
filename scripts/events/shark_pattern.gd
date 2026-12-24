@@ -115,18 +115,29 @@ static func has_overlap(pattern: Dictionary) -> bool:
 
 
 static func passes(pattern: Dictionary) -> bool:
+	if not passes_without_flight(pattern):
+		return false
+	return flyable(pattern, 1.0 / 60.0) and flyable(pattern, 1.0 / 120.0)
+
+
+# Everything passes() asks apart from the two flights. SharkBuild has already
+# flown both a slice at a time, and flying them again in one frame stalls it.
+static func passes_without_flight(pattern: Dictionary) -> bool:
 	if not _structure_ok(pattern):
 		return false
 	if safe_gap(pattern).x >= 1.0:
 		return false
-	if dumb_survives(pattern):
-		return false
-	return flyable(pattern, 1.0 / 60.0) and flyable(pattern, 1.0 / 120.0)
+	return not dumb_survives(pattern)
 
 
 static func build_candidate(seed: int, level: int, lanes: PackedFloat32Array, gap_scale: float, overlap: bool) -> Dictionary:
 	var rows := lanes if lanes.size() >= 4 else attack_ys()
 	return _build(seed, level, rows, gap_scale, overlap)
+
+
+static func candidate_begin(seed: int, level: int, lanes: PackedFloat32Array, gap_scale: float, overlap: bool) -> Dictionary:
+	var rows := lanes if lanes.size() >= 4 else attack_ys()
+	return build_begin(seed, level, rows, gap_scale, overlap)
 
 
 static func paint(pattern: Dictionary, seed: int, event_index: int) -> void:
@@ -398,6 +409,15 @@ static func _structure_ok(pattern: Dictionary) -> bool:
 
 
 static func _build(seed: int, level: int, lanes: PackedFloat32Array, gap_scale: float, force_overlap: bool) -> Dictionary:
+	var job := build_begin(seed, level, lanes, gap_scale, force_overlap)
+	while not build_step(job, 1 << 30):
+		pass
+	return job["pattern"]
+
+
+# The same pattern, laid out a few waves at a time. Building it in one call
+# takes longer than a frame.
+static func build_begin(seed: int, level: int, lanes: PackedFloat32Array, gap_scale: float, force_overlap: bool) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed if seed != 0 else 1
 	var speed := SPEED_BASE + float(level) * SPEED_STEP
@@ -407,12 +427,51 @@ static func _build(seed: int, level: int, lanes: PackedFloat32Array, gap_scale: 
 		gap *= 0.72
 	var attacks: Array = []
 	var launch := warn
-	var first_launch := launch
 	var start_y := (RR.PLAY_TOP + RR.screen_bottom()) * 0.5
-	var previous_open := start_y
-	var uncovered := _all_rows(lanes.size())
-	var overlapped := false
+	return {
+		"rng": rng,
+		"level": level,
+		"lanes": lanes,
+		"force_overlap": force_overlap,
+		"speed": speed,
+		"warn": warn,
+		"gap": gap,
+		"attacks": attacks,
+		"launch": launch,
+		"first_launch": launch,
+		"start_y": start_y,
+		"previous_open": start_y,
+		"uncovered": _all_rows(lanes.size()),
+		"overlapped": false,
+	}
+
+
+# Works for about budget_usec. Returns true once job["pattern"] is ready. A step
+# always finishes one wave, so it can run a little over.
+static func build_step(job: Dictionary, budget_usec: int) -> bool:
+	if job.has("pattern"):
+		return true
+	var rng: RandomNumberGenerator = job["rng"]
+	var level: int = job["level"]
+	var lanes: PackedFloat32Array = job["lanes"]
+	var force_overlap: bool = job["force_overlap"]
+	var speed: float = job["speed"]
+	var warn: float = job["warn"]
+	var gap: float = job["gap"]
+	var attacks: Array = job["attacks"]
+	var launch: float = job["launch"]
+	var first_launch: float = job["first_launch"]
+	var start_y: float = job["start_y"]
+	var previous_open: float = job["previous_open"]
+	var uncovered: Array[int] = job["uncovered"]
+	var overlapped: bool = job["overlapped"]
+	var started := Time.get_ticks_usec()
 	while launch <= first_launch + ACTIVE_SECS + 0.001 and attacks.size() < POOL - 4:
+		if Time.get_ticks_usec() - started >= budget_usec:
+			job["launch"] = launch
+			job["previous_open"] = previous_open
+			job["overlapped"] = overlapped
+			return false
 		var progress := clampf((launch - first_launch) / ACTIVE_SECS, 0.0, 1.0)
 		var pace := lerpf(1.12, 0.72, progress)
 		var separated := maxf(gap * pace, clear_time(0.0, speed) + 0.42)
@@ -455,7 +514,7 @@ static func _build(seed: int, level: int, lanes: PackedFloat32Array, gap_scale: 
 	var last_clear := 0.0
 	for attack in attacks:
 		last_clear = maxf(last_clear, clear_time(float(attack["launch"]), speed))
-	return {
+	job["pattern"] = {
 		"lanes": lanes,
 		"attacks": attacks,
 		"start_y": start_y,
@@ -465,6 +524,7 @@ static func _build(seed: int, level: int, lanes: PackedFloat32Array, gap_scale: 
 		"speed": speed,
 		"warn": warn,
 	}
+	return true
 
 
 static func _attack(lanes: PackedFloat32Array, pair: int, warn: float, launch: float, speed: float, pass_at: float) -> Dictionary:

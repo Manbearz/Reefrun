@@ -428,6 +428,12 @@ func layout() -> void:
 	_stage.size = view
 	var coin_size := Vector2(112, 112)
 	var coin_pos := Vector2((view.x - coin_size.x) * 0.5, view.y * 0.34)
+	# A silver or gold crown takes the middle of the screen, so the coin and its
+	# count sit above it.
+	var crowned := _kind != KIND_NONE
+	var middle := _screen_center()
+	if crowned:
+		coin_pos.y = middle.y - 322.0
 	_place_coin(coin_pos, coin_size)
 	_title.position = Vector2(16, coin_pos.y - 84.0)
 	_title.size = Vector2(view.x - 32.0, 36.0)
@@ -439,6 +445,10 @@ func layout() -> void:
 	_bonus_title.size = Vector2(view.x - 32.0, 32.0)
 	_bonus_title.pivot_offset = _bonus_title.size * 0.5
 	_bonus_amount.position = Vector2(16, _bonus_title.position.y + 30.0)
+	if crowned:
+		# The amount goes right under the crown's ring, the banner under it.
+		_bonus_amount.position.y = middle.y + 78.0
+		_bonus_title.position.y = _bonus_amount.position.y + 34.0
 	_bonus_amount.size = Vector2(view.x - 32.0, 28.0)
 	_bonus_amount.pivot_offset = _bonus_amount.size * 0.5
 	if _tap:
@@ -881,16 +891,18 @@ func _begin_peak() -> void:
 	_haptic()
 
 
+func _screen_center() -> Vector2:
+	# Tall phones add height below the 960 design, so this is not VIEW_H * 0.5.
+	return RR.screen_size() * 0.5
+
+
+# The middle of the crown itself inside a sheet frame, without its ring.
+func _crown_art_center() -> Vector2:
+	return Vector2(204.0, 101.0) if _kind == KIND_GOLD else Vector2(196.0, 85.0)
+
+
 func _crown_point() -> Vector2:
-	if _crown != null and _crown.size.x > 1.0 and _crown.position.x > -100.0:
-		var gold := _kind == KIND_GOLD
-		var frame_w := 417.0 if gold else 386.0
-		var frame_h := 214.0 if gold else 207.0
-		var anchor := Vector2(205.2, 107.3) if gold else Vector2(192.8, 79.8)
-		return _crown.position + Vector2(_crown.size.x * anchor.x / frame_w, _crown.size.y * anchor.y / frame_h)
-	if _coin != null:
-		return _coin.position + _coin.size * 0.5 + Vector2(0.0, -52.0 if _kind == KIND_GOLD else -44.0)
-	return Vector2(RR.VIEW_W * 0.5, RR.VIEW_H * 0.34)
+	return _screen_center()
 
 
 func _hide_crown_sheet() -> void:
@@ -1014,13 +1026,12 @@ func _place_sheet_crown(bob := 0.0) -> void:
 	var gold := _kind == KIND_GOLD
 	var frame_w := 417.0 if gold else 386.0
 	var frame_h := 214.0 if gold else 207.0
-	var anchor := Vector2(205.2, 107.3) if gold else Vector2(192.8, 79.8)
+	var anchor := _crown_art_center()
 	var draw_w := 322.0 if gold else 262.0
 	var draw_h := draw_w * frame_h / frame_w
 	_crown.size = Vector2(draw_w, draw_h)
 	_crown.pivot_offset = _crown.size * 0.5
-	var coin_center := _coin.position + _coin.size * 0.5
-	var crown_point := coin_center + Vector2(0.0, -52.0 if gold else -44.0) + Vector2(0.0, bob)
+	var crown_point := _screen_center() + Vector2(0.0, bob)
 	_crown.position = crown_point - Vector2(draw_w * anchor.x / frame_w, draw_h * anchor.y / frame_h)
 	_crown.scale = Vector2.ONE
 	_crown.rotation = 0.0

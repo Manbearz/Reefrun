@@ -143,8 +143,8 @@ func _swim(session: Node, mode: String) -> void:
 	var seed := 424242
 	if mode == "daily":
 		var challenge := DailyChallenge.make(DAY, true, 0)
-		challenge["challenge_id"] = DailyChallenge.layout_challenge_id(DAY, RR.COURSE_VERSION, RR.PHYSICS_VERSION, 5)
-		challenge["dive_layout_version"] = 5
+		challenge["challenge_id"] = DailyChallenge.layout_challenge_id(DAY, RR.COURSE_VERSION, RR.PHYSICS_VERSION, 6)
+		challenge["dive_layout_version"] = 6
 		challenge["attempt_id"] = "local-event-cycle"
 		session.commit_match_challenge(challenge)
 		seed = int(challenge["course_seed"])
@@ -529,6 +529,9 @@ func _flap_toward(game, target: float, rush := false, guard_lips := false) -> vo
 		return
 	if y < target - 18.0:
 		return
+	if guard_lips and current != null and _near_lower_lip(current, y, vy) and _flap_clears_lips(game, y):
+		game._try_player_flap()
+		return
 	if guard_lips and not _flap_clears_lips(game, y):
 		return
 	var apex := y
@@ -551,10 +554,18 @@ func _flap_clears_lips(game, y: float) -> bool:
 	for pair in game.pipes:
 		if absf(pair.position.x - game.scroll - RR.PLAYER_X) > 62.0:
 			continue
-		var top: float = pair.gap_y - pair.gap_h * 0.5 + 22.0
+		var top: float = pair.gap_y - pair.gap_h * 0.5 + RR.FISH_HIT * 1.12 + 4.0
 		if y - rise < top:
 			return false
 	return true
+
+
+func _near_lower_lip(pair, y: float, vy: float) -> bool:
+	if vy <= 40.0:
+		return false
+	var radius := RR.FISH_HIT * 1.12
+	var lip: float = pair.gap_y + pair.gap_h * 0.5 - radius - 10.0
+	return y + radius >= lip
 
 
 func _check(name: String, passed: bool, detail: String = "") -> void:

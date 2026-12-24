@@ -65,6 +65,9 @@ var slot_index := 0
 var next_slot_pipe := EventRotation.SLOT_FIRST
 var slot_stride := EventRotation.SLOT_STRIDE
 var cycle_pipes := 0
+# Pipes spawned for this cycle, including the ones waiting ahead of the fish.
+# Spawning stops at the slot so the 16th and 17th pipes are never created.
+var cycle_spawned := 0
 var counting_pipes := true
 var schedule_events := true
 var shark_number := 0
@@ -105,6 +108,7 @@ func reset() -> void:
 	next_slot_pipe = EventRotation.SLOT_FIRST
 	slot_stride = EventRotation.SLOT_STRIDE
 	cycle_pipes = 0
+	cycle_spawned = 0
 	counting_pipes = true
 	schedule_events = true
 	shark_number = 0
@@ -231,10 +235,26 @@ func tick(delta: float) -> void:
 		step = 0.0
 
 
+func note_pipe_spawned() -> void:
+	if rotation_layout >= EventRotation.LAYOUT_EVENTS and schedule_events and counting_pipes:
+		cycle_spawned += 1
+
+
 func pipes_allowed() -> bool:
 	if not _queue.is_empty():
 		return false
-	return state == State.NORMAL or state == State.RESUME_SWIMMING
+	if state != State.NORMAL and state != State.RESUME_SWIMMING:
+		return false
+	# The next pipes are already spawned ahead of the fish. Stop before the
+	# pipe after this cycle's 15th, so passing the 15th leaves none to fly.
+	if (
+		rotation_layout >= EventRotation.LAYOUT_EVENTS
+		and schedule_events
+		and counting_pipes
+		and cycle_spawned >= next_slot_pipe
+	):
+		return false
+	return true
 
 
 func suppresses_flap() -> bool:
@@ -348,6 +368,7 @@ func use_rotation(seed: int, layout: int, stride: int = EventRotation.SLOT_STRID
 	slot_stride = maxi(stride, 1)
 	slot_index = 0
 	cycle_pipes = 0
+	cycle_spawned = 0
 	counting_pipes = true
 	next_slot_pipe = 2 if stride < EventRotation.SLOT_STRIDE else EventRotation.SLOT_FIRST
 	next_harpoon_pipe = 1000000
@@ -600,5 +621,6 @@ func _enter_state(next: int) -> void:
 		and prev != State.GAME_OVER
 	):
 		cycle_pipes = 0
+		cycle_spawned = 0
 		counting_pipes = _queue.is_empty()
 	state_changed.emit(prev, next)

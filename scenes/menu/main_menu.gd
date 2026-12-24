@@ -2390,6 +2390,13 @@ func _build_event_test_controls() -> void:
 		button.custom_minimum_size = Vector2(220, 36)
 		button.pressed.connect(_open_event_test.bind(kind))
 		column.add_child(button)
+	var daily6 := Button.new()
+	daily6.name = "Layout6DailyButton"
+	daily6.text = "LAYOUT 6 DAILY TEST"
+	daily6.focus_mode = Control.FOCUS_NONE
+	daily6.custom_minimum_size = Vector2(220, 36)
+	daily6.pressed.connect(_open_layout6_daily_test)
+	column.add_child(daily6)
 	var levels := HBoxContainer.new()
 	levels.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	levels.add_theme_constant_override("separation", 4)
@@ -2457,6 +2464,22 @@ func _random_event_seed() -> void:
 	_refresh_event_preview()
 
 
+func _open_layout6_daily_test() -> void:
+	if not GameSession.diagnostic_daily_allowed():
+		return
+	if DiveTestMode.engaged():
+		DiveTestMode.disarm()
+	EventLab.disarm()
+	if not GameSession.begin_diagnostic_daily():
+		return
+	print("[daily] diagnostic layout 6 test seed=%d id=%s" % [
+		GameSession.course_seed,
+		GameSession.current_challenge_id(),
+	])
+	get_tree().paused = false
+	get_tree().change_scene_to_file.call_deferred("res://scenes/game/game.tscn")
+
+
 func _open_event_test(kind: String) -> void:
 	if not EventLab.allowed():
 		return
@@ -2481,7 +2504,7 @@ func _layout_event_tests() -> void:
 	_event_test_row.position = Vector2(8, top)
 	var width := maxf(screen.x - 16.0, 280.0)
 	_event_test_row.size = Vector2(width, 0)
-	var height := clampf(_event_test_row.get_combined_minimum_size().y, 360.0, 520.0)
+	var height := clampf(_event_test_row.get_combined_minimum_size().y, 360.0, 580.0)
 	_event_test_row.size = Vector2(width, height)
 
 

@@ -320,7 +320,7 @@ func _apply_pending_reward(session_id: int) -> void:
 	_pending_timer_token += 1
 	var bonus := _pending_bonus
 	var key := _pending_key
-	if GameSession.practice_daily or GameSession.profile_save_blocked():
+	if GameSession.practice_daily or GameSession.diagnostic_daily_active() or GameSession.profile_save_blocked():
 		bonus = 0
 	if bonus > 0 and key != "":
 		if GameSession.accept_reward_grant(key):

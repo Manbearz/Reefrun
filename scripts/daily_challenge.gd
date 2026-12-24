@@ -11,14 +11,12 @@ const NAMESPACE := "reefrun.daily.v1"
 const SUBMIT_GRACE_SEC := 20 * 60
 const GHOST_CACHE_TTL_SEC := 180
 const DiveCourseScript := preload("res://scripts/deep_dive/dive_course.gd")
-# Transitional. The live server still publishes daily:<date>:cv1:pv1.
-# The production cutover publishes daily:<date>:cv1:pv1:lv5 and this client
-# will then reject the unversioned id. Do not flip this until that migration
-# is applied, or today's challenge stops loading.
+# The live server publishes daily:<date>:cv1:pv1:lv5 until the layout 6 cutover.
+# An unversioned id is still readable so an old saved challenge can be named,
+# but a claim uses only the layout written in the published id.
 const ACCEPTS_UNVERSIONED_DAILY_ID := true
-# Layout 6 is the four-event Daily course. The client can play it when a
-# challenge id ends in :lv6. Claims stay on current_layout_version() until the
-# production server publishes that id. Do not point claims at layout 6 yet.
+# Layout 6 is the four-event Daily course. The client plays and claims it only
+# when the published challenge id ends in :lv6.
 const EVENTS_LAYOUT_VERSION := 6
 
 static func challenge_id(utc_date: String, course_version: int, physics_version: int) -> String:
@@ -31,6 +29,27 @@ static func layout_challenge_id(utc_date: String, course_version: int, physics_v
 
 static func current_layout_version() -> int:
 	return int(DiveCourseScript.LAYOUT_VERSION)
+
+
+# Layout encoded in the published challenge id. Claims and Daily play use this,
+# not the client's dive-course constant.
+static func published_layout_version(challenge: Dictionary) -> int:
+	var cid := str(challenge.get("challenge_id", ""))
+	if cid.ends_with(":lv6"):
+		return EVENTS_LAYOUT_VERSION
+	if cid.ends_with(":lv5"):
+		return current_layout_version()
+	var marked := int(challenge.get("dive_layout_version", challenge.get("layout_version", 0)))
+	if marked == EVENTS_LAYOUT_VERSION or marked == current_layout_version():
+		return marked
+	return 0
+
+
+static func claim_layout_version(challenge: Dictionary) -> int:
+	var layout := published_layout_version(challenge)
+	if layout == EVENTS_LAYOUT_VERSION or layout == current_layout_version():
+		return layout
+	return 0
 
 
 # Pipes stay PIPE_INTERVAL apart. The first pipe is at FIRST_PIPE. Narrower

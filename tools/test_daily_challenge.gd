@@ -137,16 +137,19 @@ func _test_midnight_lock() -> bool:
 
 
 func _test_ghost_filter() -> bool:
-	var challenge := DailyChallengeScript.make("2026-10-12", true)
-	var seed := int(challenge["course_seed"])
-	var cid := str(challenge["challenge_id"])
+	var made := DailyChallengeScript.make("2026-10-12", true)
+	var seed := int(made["course_seed"])
+	var six_id := DailyChallengeScript.layout_challenge_id("2026-10-12", RR.COURSE_VERSION, RR.PHYSICS_VERSION, DailyChallengeScript.EVENTS_LAYOUT_VERSION)
+	var five_id := DailyChallengeScript.layout_challenge_id("2026-10-12", RR.COURSE_VERSION, RR.PHYSICS_VERSION, 5)
+	var challenge := made.duplicate()
+	challenge["challenge_id"] = six_id
 	var flaps := PackedInt32Array([0, 16, 38, 70])
 	var filler = GhostMatchScript.new()
 	var mine = _real(challenge, "local_me", "mine-1", "ME", flaps)
 	var good = _real(challenge, "other_a", "real-a", "Ada", flaps)
 	var dup = _real(challenge, "other_c", "real-a", "Cara", flaps)
 	var wrong = _real(challenge, "other_b", "real-b", "Bea", flaps)
-	wrong.challenge_id = "daily:2026-10-13:cv1:pv1"
+	wrong.challenge_id = "daily:2026-10-13:cv1:pv1:lv6"
 	var bad_physics = _real(challenge, "other_d", "real-d", "Dee", flaps)
 	bad_physics.physics_version = 99
 	var bad_seed = _real(challenge, "other_e", "real-e", "Eve", flaps)
@@ -165,6 +168,7 @@ func _test_ghost_filter() -> bool:
 	filler.bank.save_run(old_course)
 	var played := challenge.duplicate()
 	played["layout_version"] = GhostRunScript.LAYOUT_EVENTS
+	played["course_version"] = GhostRunScript.COURSE_VERSION_EVENTS
 	var compat_ok: bool = (
 		DailyChallengeScript.ghost_compatible(good, played)
 		and not DailyChallengeScript.ghost_compatible(wrong, played)
@@ -173,7 +177,7 @@ func _test_ghost_filter() -> bool:
 		and not DailyChallengeScript.ghost_compatible(old_course, played)
 	)
 	var layout: Array = CourseBuilderScript.generate(seed)["layout"]
-	var picked: Array = filler.fill_competitors(seed, layout, "local_me", "", cid)
+	var picked: Array = filler.fill_competitors(seed, layout, "local_me", "", six_id)
 	var real_n := 0
 	var kept_flaps := PackedInt32Array()
 	var ids := {}
@@ -183,7 +187,7 @@ func _test_ghost_filter() -> bool:
 			ok = false
 		if run.run_id != "":
 			ids[run.run_id] = true
-		if run.player_id == "local_me" or run.challenge_id != cid or run.course_seed != seed:
+		if run.player_id == "local_me" or run.challenge_id != six_id or run.course_seed != seed:
 			ok = false
 		if run.physics_version != RR.PHYSICS_VERSION or run.course_version != GhostRunScript.COURSE_VERSION_EVENTS:
 			ok = false
@@ -193,12 +197,31 @@ func _test_ghost_filter() -> bool:
 			real_n += 1
 			kept_flaps = run.flap_ticks
 		elif run.source == GhostRunScript.SOURCE_FALLBACK:
-			if run.challenge_id != cid:
+			if run.challenge_id != six_id:
 				ok = false
-	ok = ok and real_n == 1 and kept_flaps == flaps and compat_ok
+	var classic := made.duplicate()
+	classic["challenge_id"] = five_id
+	var classic_good = _real(classic, "other_g", "real-g", "Gus", flaps)
+	classic_good.course_version = RR.COURSE_VERSION
+	classic_good.layout_version = 0
+	classic_good.version = GhostRunScript.VERSION
+	var classic_event = _real(classic, "other_h", "real-h", "Hal", flaps)
+	filler.bank.save_run(classic_good)
+	filler.bank.save_run(classic_event)
+	var classic_picked: Array = filler.fill_competitors(seed, layout, "local_me", "", five_id)
+	var classic_real := 0
+	var classic_ok := classic_picked.size() == RR.GHOST_COUNT
+	for run in classic_picked:
+		if run.challenge_id != five_id or run.course_seed != seed:
+			classic_ok = false
+		if run.layout_version != 0 or run.course_version != RR.COURSE_VERSION:
+			classic_ok = false
+		if run.source == GhostRunScript.SOURCE_REAL:
+			classic_real += 1
+	ok = ok and real_n == 1 and kept_flaps == flaps and compat_ok and classic_ok and classic_real == 1
 	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://ghost_runs/%d.cfg" % seed))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://ghost_runs/%d.cfg" % (seed + 1)))
-	print("[daily] ghost_filter=%s real=%d" % [ok, real_n])
+	print("[daily] ghost_filter=%s real=%d classic=%d" % [ok, real_n, classic_real])
 	return ok
 
 

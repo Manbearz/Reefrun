@@ -617,7 +617,7 @@ func _check_ship_glide() -> void:
 	nearer_exit.physics_version = RR.PHYSICS_VERSION
 	_check(
 		"previous_coral_course_rejected",
-		GhostRun.COURSE_VERSION_EVENTS == 24
+		GhostRun.COURSE_VERSION_EVENTS == 25
 		and not previous_dive.is_compatible()
 		and not previous_dive.matches_course(64, GhostRun.COURSE_VERSION_EVENTS, GhostRun.LAYOUT_EVENTS, RR.PHYSICS_VERSION)
 		and not previous_lanes.is_compatible()

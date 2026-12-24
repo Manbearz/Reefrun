@@ -118,7 +118,8 @@ func collapse() -> void:
 		_window.visible = false
 		_window.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if _icon:
-		_icon.visible = true
+		# The game keeps the button off the screen while the player swims.
+		_icon.visible = _game == null or not _game.has_method("lab_button_wanted") or bool(_game.lab_button_wanted())
 		_icon.mouse_filter = Control.MOUSE_FILTER_STOP
 	place()
 

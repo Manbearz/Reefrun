@@ -49,12 +49,15 @@ const VERSION := 2
 # cave on the old exit timing.
 # Course version 24 moves that exit ring to just past the final cave wall.
 # A version 23 recording would meet the ring later and fly a different line.
+# Course version 25 stops spawning after each cycle's 15th pipe, so the event
+# starts once that pipe is passed. A version 24 recording flew two more pipes
+# before the event and would meet the next pipes at the wrong time.
 # Older event recordings are rejected.
 # Production reefs stay on course version 1.
 const VERSION_HOLDS := 3
 const PHYSICS_VERSION := 1
 const COURSE_VERSION := 1
-const COURSE_VERSION_EVENTS := 24
+const COURSE_VERSION_EVENTS := 25
 const LAYOUT_EVENTS := 6
 const SOURCE_REAL := "REAL_PLAYER"
 const SOURCE_FALLBACK := "FALLBACK"

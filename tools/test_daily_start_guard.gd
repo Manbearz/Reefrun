@@ -662,6 +662,9 @@ class DayMock extends RefCounted:
 				parsed = data
 		requests.append({"method": method, "url": url, "json": parsed})
 		var kind := ""
+		if url.ends_with("/get_daily_challenge"):
+			var published := _publish()
+			return _ok([published])
 		if url.ends_with("/claim_daily_attempt"):
 			kind = "claim"
 		elif url.ends_with("/start_daily_attempt"):
@@ -718,6 +721,14 @@ class DayMock extends RefCounted:
 	func _mutate(kind: String, parsed: Dictionary) -> Dictionary:
 		var uid := str(root_player())
 		if kind == "claim":
+			if int(parsed.get("p_layout_version", 0)) != 5:
+				return _ok([{
+					"compatible": false,
+					"claimed": false,
+					"already_used": false,
+					"reason": "client_incompatible",
+					"challenge_id": str(_publish().get("challenge_id", "")),
+				}])
 			return _claim(uid, str(parsed.get("p_idempotency_key", "")))
 		return _start(uid, str(parsed.get("p_attempt_id", "")))
 
@@ -727,6 +738,8 @@ class DayMock extends RefCounted:
 	func _publish() -> Dictionary:
 		var date := DailyChallengeScript.challenge_date_from_unix(now_unix)
 		var row := DailyChallengeScript.make(date, true, now_unix)
+		row["challenge_id"] = DailyChallengeScript.layout_challenge_id(date, RR.COURSE_VERSION, RR.PHYSICS_VERSION, 5)
+		row["dive_layout_version"] = 5
 		row["as_of_unix"] = now_unix
 		row["resets_unix"] = now_unix + 3600
 		row["attempted"] = false

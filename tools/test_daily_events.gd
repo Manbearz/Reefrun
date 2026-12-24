@@ -61,7 +61,8 @@ func _check_layout_parse() -> void:
 		"physics_version": RR.PHYSICS_VERSION,
 	}])
 	_check("client_reads_layout6", str(parsed.get("challenge_id", "")) == events_id and int(parsed.get("dive_layout_version", 0)) == 6, str(parsed))
-	_check("production_claim_stays_layout5", DailyChallenge.current_layout_version() == 5 and int(live.get("dive_layout_version", 0)) == 5)
+	_check("layout5_challenge_stays_layout5", DailyChallenge.current_layout_version() == 5 and int(live.get("dive_layout_version", 0)) == 5 and DailyChallenge.claim_layout_version(live) == 5)
+	_check("layout6_claim_matches_published_id", DailyChallenge.claim_layout_version(parsed) == 6)
 	_check("production_layout_file_stays_5", FileAccess.get_file_as_string("res://scripts/deep_dive/dive_course.gd").contains("LAYOUT_VERSION := 5"))
 
 
@@ -309,8 +310,8 @@ func _practice_stays_local(session: Node) -> void:
 
 func _daily_challenge() -> Dictionary:
 	var made := DailyChallenge.make(DAY, true, 0)
-	made["challenge_id"] = DailyChallenge.layout_challenge_id(DAY, RR.COURSE_VERSION, RR.PHYSICS_VERSION, 5)
-	made["dive_layout_version"] = 5
+	made["challenge_id"] = DailyChallenge.layout_challenge_id(DAY, RR.COURSE_VERSION, RR.PHYSICS_VERSION, 6)
+	made["dive_layout_version"] = 6
 	made["attempt_id"] = "local-daily-events"
 	return made
 
@@ -439,25 +440,59 @@ func _pipe_overlap(game) -> bool:
 	return false
 
 
-func _pipe_gap(game) -> float:
-	var current = null
-	var upcoming = null
-	var upcoming_x := 100000.0
+func _current_pipe(game):
+	for pair in game.pipes:
+		if absf(pair.position.x - game.scroll - RR.PLAYER_X) <= 62.0:
+			return pair
+	return null
+
+
+func _next_gap_y(game, current) -> float:
+	var min_x := RR.PLAYER_X + 20.0
+	if current != null:
+		min_x = current.position.x - game.scroll + 40.0
+	var best_x := 100000.0
+	var gap := -1.0
 	for pair in game.pipes:
 		var screen_x: float = pair.position.x - game.scroll
-		if absf(screen_x - RR.PLAYER_X) <= 62.0:
-			current = pair
-		elif screen_x > RR.PLAYER_X + 62.0 and screen_x < upcoming_x:
-			upcoming = pair
-			upcoming_x = screen_x
+		if screen_x > min_x and screen_x < best_x:
+			best_x = screen_x
+			gap = pair.gap_y
+	if gap >= 0.0:
+		return gap
+	for spec in game.layout:
+		var screen_x := float(spec["x"]) + RR.PLAYER_X - float(game.scroll)
+		if screen_x > min_x and screen_x < best_x:
+			best_x = screen_x
+			gap = float(spec["gap_y"])
+	return gap
+
+
+func _fall_y(y: float, vy: float, seconds: float) -> float:
+	var left := seconds
+	while left > 0.0:
+		var step := minf(left, DT)
+		vy = minf(vy + RR.GRAVITY * step, RR.TERMINAL)
+		y += vy * step
+		left -= step
+	return y
+
+
+func _pipe_gap(game) -> float:
+	var current = _current_pipe(game)
+	var next_gap := _next_gap_y(game, current)
 	if current != null:
 		var low: float = current.gap_y - current.gap_h * 0.5 + 44.0
 		var high: float = current.gap_y + current.gap_h * 0.5 - 44.0
-		if upcoming != null and low <= high:
-			return clampf(upcoming.gap_y, low, high)
+		if next_gap > current.gap_y + 80.0 and current.position.x - game.scroll <= RR.PLAYER_X - 24.0:
+			return next_gap
+		if next_gap > current.gap_y + 80.0:
+			return current.gap_y
+		if next_gap >= 0.0 and low <= high:
+			return clampf(next_gap, low, high)
 		return current.gap_y
-	if upcoming != null:
-		return upcoming.gap_y
+	if next_gap >= 0.0:
+		return next_gap
 	return RR.VIEW_H * 0.42
 
 
@@ -486,16 +521,37 @@ func _nearest_new_pipe(game) -> float:
 func _flap_toward(game, target: float, rush := false, guard_lips := false) -> void:
 	var y: float = game.player.position.y
 	var vy: float = game.player.velocity.y
+	var current = _current_pipe(game) if guard_lips else null
+	var next_gap := _next_gap_y(game, current) if guard_lips else -1.0
+	# A lower gap is coming. Keep falling while the next frame still clears
+	# this pipe's lower lip. Flap only when that lip is about to be hit.
+	if guard_lips and current != null and next_gap > current.gap_y + 80.0 and current.position.x - game.scroll <= RR.PLAYER_X - 24.0:
+		var lip: float = current.gap_y + current.gap_h * 0.5 - RR.FISH_HIT - 2.0
+		var screen_x: float = current.position.x - game.scroll
+		var remain := maxf(screen_x - (RR.PLAYER_X - 62.0), 0.0) / RR.PIPE_SPEED
+		if y < lip and (remain <= DT or _fall_y(y, vy, remain) < lip):
+			return
+		if _flap_clears_lips(game, y):
+			game._try_player_flap()
+			_flap_calls += 1
+		return
 	if y < target - 18.0:
+		return
+	if guard_lips and current != null and _near_lower_lip(current, y, vy) and _flap_clears_lips(game, y):
+		game._try_player_flap()
+		_flap_calls += 1
+		return
+	if guard_lips and not _flap_clears_lips(game, y):
 		return
 	var apex := y
 	if vy < 0.0:
 		apex = y - (vy * vy) / (2.0 * RR.GRAVITY)
-	if apex < target - 86.0:
+	else:
+		apex = y - (RR.FLAP * RR.FLAP) / (2.0 * RR.GRAVITY)
+	if apex < target - 16.0:
 		return
-	if guard_lips and not _flap_clears_lips(game, y):
-		return
-	var climb := rush and y > target + 36.0 and vy > -200.0
+	# A slot jump from the bottom gap to the top gap needs a steady climb.
+	var climb := y > target + 36.0 and vy > -420.0 and (rush or not guard_lips)
 	var drop := guard_lips and y > target - 2.0 and vy > 160.0
 	if (y > target + 6.0 and (vy > -10.0 or climb)) or drop:
 		var before: float = game.player.velocity.y
@@ -510,10 +566,18 @@ func _flap_clears_lips(game, y: float) -> bool:
 	for pair in game.pipes:
 		if absf(pair.position.x - game.scroll - RR.PLAYER_X) > 62.0:
 			continue
-		var top: float = pair.gap_y - pair.gap_h * 0.5 + 22.0
+		var top: float = pair.gap_y - pair.gap_h * 0.5 + RR.FISH_HIT * 1.12 + 4.0
 		if y - rise < top:
 			return false
 	return true
+
+
+func _near_lower_lip(pair, y: float, vy: float) -> bool:
+	if vy <= 40.0:
+		return false
+	var radius := RR.FISH_HIT * 1.12
+	var lip: float = pair.gap_y + pair.gap_h * 0.5 - radius - 10.0
+	return y + radius >= lip
 
 
 func _note_presentation(game, kind: String, presented: Dictionary) -> void:

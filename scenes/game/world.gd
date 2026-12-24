@@ -194,7 +194,10 @@ func tick_decor(delta: float) -> void:
 		spr.modulate = Color(1, 1, 1, _bubble_alpha[i] * fade)
 		var wobble := sin(_bubble_phase[i]) * 7.0
 		spr.position = Vector2(_bubble_x[i] + wobble, _bubble_y[i])
-		if _bubble_age[i] >= _bubble_life[i] or _bubble_y[i] < top or fade <= 0.01:
+		# A new bubble starts invisible. Only one past its fade-in can have faded
+		# out, or a very short frame retires it the moment it appears.
+		var faded_out: bool = fade <= 0.01 and _bubble_age[i] >= BUBBLE_FADE_IN
+		if _bubble_age[i] >= _bubble_life[i] or _bubble_y[i] < top or faded_out:
 			_retire_bubble(i)
 	if _bubbles_live:
 		_bubble_group_wait -= delta

@@ -4,6 +4,7 @@ const HarpoonScript := preload("res://scenes/game/harpoon.gd")
 const SpriteTextScript := preload("res://scripts/sprite_text.gd")
 const GhostRunScript := preload("res://scripts/ghost_run.gd")
 const GhostMatchScript := preload("res://scripts/ghost_match.gd")
+const FallbackGhostScript := preload("res://scripts/fallback_ghost_factory.gd")
 const CourseBuilderScript := preload("res://scripts/course_builder.gd")
 const ShareServiceScript := preload("res://scripts/share/share_service.gd")
 const ReferralRulesScript := preload("res://scripts/share/referral_rules.gd")
@@ -469,11 +470,23 @@ func _attach_ghosts(runs: Array) -> void:
 	var vis_n := mini(runs.size(), RR.GHOST_DRAW)
 	var real_n := 0
 	var fallback_n := 0
+	var replaced_n := 0
+	var field: Array = []
 	for i in runs.size():
 		var run = runs[i]
+		# Never drop a competitor. The field is counted as a full 100, so a fish
+		# that was not attached could never be eliminated and would stay
+		# "surviving" for the whole run, with no silver or gold crown.
 		if _events_on() and _events.rotation_layout >= EventRotation.LAYOUT_EVENTS:
 			if run == null or int(run.course_version) != GhostRunScript.COURSE_VERSION_EVENTS or int(run.layout_version) != EventRotation.LAYOUT_EVENTS:
-				continue
+				run = _stand_in_ghost(i)
+				replaced_n += 1
+		field.append([run, i])
+	# Only GHOST_DRAW fish get a sprite. Give them to recorded players, then to
+	# the fish that last longest, so the last survivors are always on screen.
+	field.sort_custom(_drawn_first)
+	for i in field.size():
+		var run = field[i][0]
 		if run.source == GhostRunScript.SOURCE_REAL:
 			real_n += 1
 		else:
@@ -492,6 +505,7 @@ func _attach_ghosts(runs: Array) -> void:
 			logical_death.append(run.death_tick)
 			logical_alive.append(1)
 			logical_names.append(run.label())
+	MissionDiagScript.ghosts_spawned(real_n, fallback_n, ghosts.size(), replaced_n)
 	if _dev_diag():
 		print(
 			"[ghosts] seed=%d challenge=%s total=%d vis=%d logical=%d real=%d fallback=%d"
@@ -505,6 +519,24 @@ func _attach_ghosts(runs: Array) -> void:
 				fallback_n,
 			]
 		)
+
+
+func _drawn_first(a: Array, b: Array) -> bool:
+	var real_a: bool = a[0].source == GhostRunScript.SOURCE_REAL
+	var real_b: bool = b[0].source == GhostRunScript.SOURCE_REAL
+	if real_a != real_b:
+		return real_a
+	if a[0].death_tick != b[0].death_tick:
+		return a[0].death_tick > b[0].death_tick
+	return int(a[1]) < int(b[1])
+
+
+func _stand_in_ghost(slot: int):
+	# Takes the place of a ghost recorded for another course. Seeded by the
+	# course and slot, so the same Daily gets the same stand-ins.
+	var daily := GameSession.match_mode == GameSession.MODE_DAILY
+	var challenge_id := GameSession.current_challenge_id() if daily else ""
+	return FallbackGhostScript.make(_active_course_seed(), slot, layout, challenge_id, _events.rotation_layout)
 
 
 func _make_fish(skin: String, is_player: bool, origin: Vector2, p_name: String) -> ReefFish:
@@ -917,6 +949,7 @@ func _begin_run() -> void:
 	# The lobby fill is cosmetic. The match starts from a full field, then
 	# scripted deaths at tick 0 join the elimination order.
 	_reset_elimination_state()
+	MissionDiagScript.standing_started(_field_size(), ghosts.size() + logical_death.size(), "practice" if GameSession.practice_daily else GameSession.match_mode)
 	_advance_playback()
 	if _pending_start_flap:
 		_pending_start_flap = false
@@ -964,6 +997,7 @@ func _mission_run_allowed() -> bool:
 	return (
 		(GameSession.match_mode == GameSession.MODE_UNLIMITED or GameSession.match_mode == GameSession.MODE_DAILY)
 		and not GameSession.practice_daily
+		and not GameSession.diagnostic_daily_active()
 		and not GameSession.editor_daily_test_enabled()
 		and not DiveTestMode.engaged()
 		and not EventLab.engaged()
@@ -1324,6 +1358,7 @@ func _take_pipe_from_layout() -> void:
 	if spawn_index % RR.COIN_EVERY == 0:
 		_spawn_coin_after_pipe(spawn_index - 1)
 	if _events_on():
+		_events.note_pipe_spawned()
 		return
 	_pipes_until_harpoon -= 1
 	if _pipes_until_harpoon <= 0:
@@ -1430,7 +1465,7 @@ func _collect_coins() -> void:
 		if collected:
 			_run_coins += 1
 			_note_mission_diag("pipe coin")
-			if not GameSession.practice_daily and not EventLab.engaged():
+			if not GameSession.practice_daily and not GameSession.diagnostic_daily_active() and not EventLab.engaged():
 				GameSession.add_coins(1)
 			Sfx.play("coin", -10.0)
 			if hud:
@@ -1494,6 +1529,8 @@ func _eliminate_participant(id: String) -> bool:
 	_elimination_count += 1
 	_eliminated[id] = _elimination_count
 	swimming = clampi(_field_size() - _elimination_count, 0, _field_size())
+	if id != "player" and _final_rank < 0 and hud != null and MissionDiagScript.enabled():
+		MissionDiagScript.standing_count(swimming, hud._crown_for(swimming, true, true))
 	return true
 
 
@@ -1529,8 +1566,8 @@ func _grant_standing_bonus(remaining: int) -> void:
 	if _standing_paid:
 		return
 	_standing_paid = true
-	if GameSession.practice_daily or DiveTestMode.engaged() or EventLab.engaged() or hud == null:
-		if EventLab.engaged() and hud != null:
+	if GameSession.practice_daily or GameSession.diagnostic_daily_active() or DiveTestMode.engaged() or EventLab.engaged() or hud == null:
+		if (EventLab.engaged() or GameSession.diagnostic_daily_active()) and hud != null:
 			var preview := int(hud.standing_bonus(remaining + 1))
 			if preview > 0:
 				_run_coins += preview
@@ -1547,7 +1584,7 @@ func _grant_standing_bonus(remaining: int) -> void:
 
 func _note_personal_best() -> void:
 	# Practice runs never record. Compare before record_run stores the new best.
-	if GameSession.practice_daily or DiveTestMode.engaged() or EventLab.engaged():
+	if GameSession.practice_daily or GameSession.diagnostic_daily_active() or DiveTestMode.engaged() or EventLab.engaged():
 		_wipe_new_best = false
 		return
 	_wipe_new_best = score > GameSession.best_score
@@ -1588,10 +1625,12 @@ func _on_player_died() -> void:
 	var remaining := _final_remaining
 	_note_personal_best()
 	_grant_standing_bonus(remaining)
+	if hud != null and MissionDiagScript.enabled():
+		MissionDiagScript.standing_finished(remaining + 1, hud._crown_for(remaining + 1, true, true), int(hud.standing_bonus(remaining + 1)), _standing_bonus_coins)
 	# Disk, mission refresh, and the next ad request stay out of the tumble.
 	# The card still appears after DEATH_CARD_DELAY. The save runs once the
 	# card has been drawn, so quitting on the menu button cannot skip it.
-	if not GameSession.practice_daily and not DiveTestMode.engaged() and not EventLab.engaged():
+	if not GameSession.practice_daily and not GameSession.diagnostic_daily_active() and not DiveTestMode.engaged() and not EventLab.engaged():
 		_death_persist_rank = rank
 		_death_persist_remaining = remaining
 		_death_persist_pending = true
@@ -1859,7 +1898,7 @@ func _after_death(rank: int, remaining: int) -> void:
 		return
 	_over_rank = rank
 	_over_remaining = remaining
-	if GameSession.practice_daily:
+	if GameSession.practice_daily or GameSession.diagnostic_daily_active():
 		_run_coins = 0
 		_show_over(rank, remaining)
 	else:
@@ -2184,7 +2223,7 @@ func _finish_coin_ad() -> void:
 	_clear_reward_reconcile()
 	_invalidate_reward_session()
 	var bonus := _run_coins
-	if GameSession.practice_daily or GameSession.profile_save_blocked():
+	if GameSession.practice_daily or GameSession.diagnostic_daily_active() or GameSession.profile_save_blocked():
 		_run_coins = 0
 		bonus = 0
 	if bonus > 0:
@@ -2438,7 +2477,7 @@ func _finish_reconciled_reward() -> void:
 	var key := _reconcile_key
 	_clear_reward_reconcile()
 	_invalidate_reward_session()
-	if GameSession.practice_daily or GameSession.profile_save_blocked():
+	if GameSession.practice_daily or GameSession.diagnostic_daily_active() or GameSession.profile_save_blocked():
 		bonus = 0
 	if bonus > 0 and key != "":
 		_reward_grant_key = key
@@ -2585,7 +2624,7 @@ func _show_over(rank: int, remaining: int) -> void:
 	_wipe_menu.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_wipe_menu.pressed.connect(_menu)
 	overlay.add_child(_wipe_menu)
-	if not GameSession.practice_daily:
+	if not GameSession.practice_daily and not GameSession.diagnostic_daily_active():
 		var share_h := 124.0
 		var share_w := share_h * (share_src.x / share_src.y)
 		_wipe_share = TextureButton.new()
@@ -3123,6 +3162,9 @@ func _retry() -> void:
 		print("[DAILY DEBUG] Local test retry. Lives left: %d" % left)
 		get_tree().reload_current_scene.call_deferred()
 		return
+	if GameSession.diagnostic_daily_active():
+		get_tree().reload_current_scene.call_deferred()
+		return
 	if GameSession.practice_daily:
 		get_tree().reload_current_scene.call_deferred()
 		return
@@ -3238,6 +3280,8 @@ func _menu() -> void:
 		GameSession.editor_daily_test_show_modes = true
 	if GameSession.practice_daily:
 		GameSession.end_practice_daily()
+	if GameSession.diagnostic_daily_active():
+		GameSession.end_diagnostic_daily()
 	get_tree().change_scene_to_file.call_deferred("res://scenes/menu/main_menu.tscn")
 
 
@@ -3269,7 +3313,7 @@ func _set_paused(value: bool) -> void:
 	if pause_layer:
 		pause_layer.visible = value
 		_layout_pause_controls(value and _mission_allowed())
-	if resuming and _event_panel:
+	if _event_panel and (resuming or _event_panel.is_collapsed()):
 		_event_panel.collapse()
 
 
@@ -3660,11 +3704,13 @@ func _advance_playback() -> void:
 		if not _death_due(logical_death[i], match_tick):
 			continue
 		logical_alive[i] = 0
-		_eliminate_participant("l:%d" % i)
+		if _eliminate_participant("l:%d" % i) and not finished and _feed_wait <= 0.0 and i < logical_names.size():
+			_feed_wait = 0.45
+			hud.show_elimination(logical_names[i])
 
 
 func _save_ghost_run() -> void:
-	if DiveTestMode.engaged() or EventLab.engaged():
+	if DiveTestMode.engaged() or EventLab.engaged() or GameSession.diagnostic_daily_active():
 		return
 	var run = GhostRunScript.new()
 	var daily := GameSession.match_mode == GameSession.MODE_DAILY
@@ -3688,6 +3734,7 @@ func _save_ghost_run() -> void:
 	run.player_id = GameSession.player_id
 	run.created_at = int(Time.get_unix_time_from_system())
 	run.run_id = "%s-%d-%d" % [GameSession.player_id, GameSession.course_seed, run.created_at]
+	MissionDiagScript.ghost_upload("saved on this phone" if run.is_valid() else "not saved, failed validation")
 	_ghost_match.save_local_run(run)
 
 
@@ -3797,7 +3844,7 @@ func _daily_events_layout() -> int:
 	if GameSession.match_mode != GameSession.MODE_DAILY or GameSession.practice_daily:
 		return 0
 	var challenge: Dictionary = GameSession.current_challenge()
-	return int(challenge.get("dive_layout_version", challenge.get("layout_version", 0)))
+	return DailyChallenge.published_layout_version(challenge)
 
 
 func _lab_allows_reward_ad() -> bool:
@@ -3959,7 +4006,7 @@ func _score_coral_progress() -> void:
 func _grant_event_coin() -> void:
 	_run_coins += 1
 	_note_mission_diag(_note_mission_event_coin())
-	if not GameSession.practice_daily and not EventLab.engaged():
+	if not GameSession.practice_daily and not GameSession.diagnostic_daily_active() and not EventLab.engaged():
 		GameSession.add_coins(1)
 	Sfx.play("coin", -10.0)
 	if hud:
@@ -4156,6 +4203,12 @@ func _mount_event_lab() -> void:
 	_event_panel.bind(self)
 
 
+func lab_button_wanted() -> bool:
+	# Its faint "DIAG (+)" label reads like a stray mark over the water. Pause,
+	# or press Ctrl+Shift+7, to reach the lab.
+	return paused or EventLab.engaged()
+
+
 func _toggle_event_lab() -> void:
 	if not EventLab.allowed():
 		return
@@ -4265,11 +4318,13 @@ func _setup_deep_dive() -> void:
 	if not GameplayEvents.applies_to(GameSession.match_mode, GameSession.practice_daily):
 		return
 	_events = GameplayEvents.new()
-	# Daily and Unlimited both use the four-event cycle. The course seed keeps
-	# the shuffled bag, pipe gaps, obstacles, and coins the same for every player.
-	# Production still publishes layout 5, so claims stay on that layout until
-	# an approved server cutover. The client course itself no longer waits.
-	_events.use_rotation(_active_course_seed(), EventRotation.LAYOUT_EVENTS)
+	# Unlimited stays on the four-event cycle. Daily plays the layout the
+	# server published: layout 5 keeps the harpoon and dive schedule, layout 6
+	# uses the four-event cycle. The course seed keeps obstacles and coins the
+	# same for every player on that layout.
+	var daily_layout := _daily_events_layout()
+	if GameSession.match_mode != GameSession.MODE_DAILY or daily_layout >= EventRotation.LAYOUT_EVENTS:
+		_events.use_rotation(_active_course_seed(), EventRotation.LAYOUT_EVENTS)
 	_shark_field = SharkFieldScript.new()
 	_shark_field.name = "SharkField"
 	add_child(_shark_field)
@@ -4718,6 +4773,14 @@ func _restore_swim_physics() -> void:
 	player.release_dive()
 	if started:
 		player.started = true
+	# Dive playback freezes ghosts where the swim stopped. The recorded flaps
+	# resume from the shared swim lane, so each ghost has to return there too.
+	for ghost in ghosts:
+		if ghost == null or not ghost.alive:
+			continue
+		ghost.position.y = _swim_home.y
+		ghost.velocity = Vector2.ZERO
+		ghost.release_dive()
 
 
 func _freeze_dive_hit() -> bool:

@@ -30,8 +30,10 @@ func _cached(course_seed: int, challenge_id: String) -> Array:
 			continue
 		if challenge_id != "" and run.challenge_id != challenge_id:
 			continue
+		# The row's own layout says which course it flew. An event recording can
+		# sit under a challenge published as layout 5.
 		var expect_course := RR.COURSE_VERSION
-		if challenge_id.ends_with(":lv6"):
+		if run.layout_version >= GhostRunScript.LAYOUT_EVENTS:
 			expect_course = GhostRunScript.COURSE_VERSION_EVENTS
 		if run.course_version != expect_course or run.physics_version != RR.PHYSICS_VERSION:
 			continue
@@ -53,6 +55,9 @@ func _from_row(row: Variant):
 	run.physics_version = int(row.get("physics_version", 1))
 	run.course_version = int(row.get("course_version", 1))
 	run.layout_version = int(row.get("layout_version", 0))
+	# Layout 5 rows are the classic reef. Playback matches them as layout 0.
+	if run.course_version == RR.COURSE_VERSION and run.layout_version == 5:
+		run.layout_version = 0
 	if not row.has("version") and run.layout_version >= GhostRunScript.LAYOUT_EVENTS:
 		run.version = GhostRunScript.VERSION_HOLDS
 	var holds: Variant = row.get("hold_spans", [])
@@ -65,7 +70,7 @@ func _from_row(row: Variant):
 	run.hold_spans = packed_holds
 	run.display_name = str(row.get("display_name", "YOU"))
 	run.player_name = run.display_name
-	run.fish_id = str(row.get("fish_id", "fish_blue"))
+	run.fish_id = _skin(row.get("fish_id", "fish_blue"))
 	run.hat_id = int(row.get("hat_id", -1))
 	run.death_tick = int(row.get("death_tick", -1))
 	run.score = int(row.get("score", 0))
@@ -82,6 +87,15 @@ func _from_row(row: Variant):
 		packed = flaps
 	run.flap_ticks = packed
 	return run
+
+
+# The server holds the skin as its index in RR.FISH_IDS. A name the game does
+# not know would give a ghost with no sprite.
+func _skin(value: Variant) -> String:
+	if typeof(value) == TYPE_STRING and RR.FISH_IDS.has(value):
+		return value
+	var index := int(value)
+	return RR.FISH_IDS[index] if index >= 0 and index < RR.FISH_IDS.size() else "fish_blue"
 
 
 func _unix(value: Variant) -> int:

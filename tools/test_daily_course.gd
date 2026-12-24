@@ -271,7 +271,11 @@ func _shared_dives() -> bool:
 	var saved_mode: String = session.match_mode
 	var saved_seed: int = session.course_seed
 	var saved_practice: bool = session.practice_daily
-	var seed := int(DailyChallengeScript.make("2026-10-12")["course_seed"])
+	var made := DailyChallengeScript.make("2026-10-12", true, 0)
+	made["challenge_id"] = DailyChallengeScript.layout_challenge_id("2026-10-12", RR.COURSE_VERSION, RR.PHYSICS_VERSION, 6)
+	made["dive_layout_version"] = 6
+	session.commit_match_challenge(made)
+	var seed := int(made["course_seed"])
 	var daily: Node = _boot_shared("daily", seed)
 	var unlimited: Node = _boot_shared("unlimited", seed)
 	var daily_events: GameplayEvents = daily.get("_events")

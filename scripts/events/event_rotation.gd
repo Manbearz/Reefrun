@@ -19,11 +19,10 @@ extends RefCounted
 #   per RR.PIPE_INTERVAL, eight points, the same rate as swimming that long.
 #   Coins on the tunnel are normal +1 pickups. Nothing is awarded twice.
 #
-# Layout 6 is not the production Daily layout. DiveCourse.LAYOUT_VERSION stays
-# 5, and the server still accepts only layouts 0 and 5. Event Lab is the only
-# caller. Activation waits for an approved client and server cutover:
-# publish daily:<date>:cv1:pv1:lv6 only after the matching migration, carry the
-# Eastern day's attempt count onto that id, and do not insert a fresh life row.
+# Layout 6 becomes the Daily layout only after an approved Eastern cutover
+# publishes daily:<date>:cv1:pv1:lv6. Until that date, Daily stays on layout 5.
+# DiveCourse.LAYOUT_VERSION stays 5 because dive obstacles still use that
+# generator. The client claims the layout written in the published id.
 
 const LAYOUT_PRODUCTION := 5
 const LAYOUT_EVENTS := 6

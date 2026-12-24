@@ -21,6 +21,7 @@ const DailyMissionsScript := preload("res://scripts/daily_missions.gd")
 const GhostBankScript := preload("res://scripts/ghost_bank.gd")
 const ReferralRulesScript := preload("res://scripts/share/referral_rules.gd")
 const MissionDiagScript := preload("res://scripts/mission_diagnostics.gd")
+const SupabaseGhostScript := preload("res://scripts/backend/supabase_ghost_repository.gd")
 
 signal signed_in(user_id: String)
 signal identity_ready
@@ -160,10 +161,7 @@ func prepared_roster(challenge: Dictionary) -> Array:
 
 
 func may_upload_ghost(run) -> bool:
-	if run == null or GameSession.practice_daily:
-		return false
-	# Layout 6 ghosts stay local until the production server accepts that layout.
-	if int(run.layout_version) >= DailyChallengeScript.EVENTS_LAYOUT_VERSION:
+	if run == null or GameSession.practice_daily or GameSession.diagnostic_daily_active():
 		return false
 	if not DailyChallengeScript.may_submit(GameSession.current_challenge()):
 		return false
@@ -355,6 +353,15 @@ func claim_daily_attempt() -> Dictionary:
 		key = DailyAttemptScript.new_idempotency_key()
 	if GameSession.has_method("remember_claim_key"):
 		GameSession.remember_claim_key(key)
+	if not DailyChallengeScript.may_submit(_challenge):
+		await _fetch_daily_challenge()
+	var claim_layout := DailyChallengeScript.claim_layout_version(_challenge)
+	if claim_layout == 0:
+		_daily_busy = false
+		denied["error"] = "client_incompatible"
+		denied["status"] = 0
+		_log_claim(denied)
+		return denied
 	var parsed := denied.duplicate(true)
 	var last_http: Dictionary = {}
 	for _try in 3:
@@ -368,7 +375,7 @@ func claim_daily_attempt() -> Dictionary:
 			_leaderboards.claim_url(),
 			JSON.stringify({
 				"p_idempotency_key": key,
-				"p_layout_version": DailyChallengeScript.current_layout_version(),
+				"p_layout_version": claim_layout,
 			}),
 			false,
 			false
@@ -1058,31 +1065,53 @@ func _prefetch_challenge_ghosts() -> void:
 	var now := int(Time.get_unix_time_from_system())
 	if not DailyChallengeScript.should_download_ghosts(_ghost_cache, key, now):
 		return
-	var layout_version := int(_challenge.get("dive_layout_version", 0))
+	# Ask for recordings of the layout the server published.
 	var cid := str(_challenge.get("challenge_id", ""))
-	if cid.ends_with(":lv5"):
-		layout_version = DailyChallengeScript.current_layout_version()
-	elif cid.ends_with(":lv6"):
-		layout_version = DailyChallengeScript.EVENTS_LAYOUT_VERSION
-	var course_version := RR.COURSE_VERSION
-	if layout_version >= DailyChallengeScript.EVENTS_LAYOUT_VERSION:
-		course_version = GhostRun.COURSE_VERSION_EVENTS
-	var result: Dictionary = await _authed_request(
-		"POST",
-		ConfigScript.project_url() + "/rest/v1/rpc/get_ghost_runs",
-		JSON.stringify({
-			"p_challenge_id": cid,
-			"p_course_seed": int(_challenge.get("course_seed", 0)),
-			"p_course_version": course_version,
-			"p_physics_version": RR.PHYSICS_VERSION,
-			"p_layout_version": layout_version,
-		}),
-		false,
-		true
-	)
+	var published := DailyChallengeScript.published_layout_version(_challenge)
+	var events := published >= DailyChallengeScript.EVENTS_LAYOUT_VERSION
+	var body := {
+		"p_challenge_id": cid,
+		"p_course_seed": int(_challenge.get("course_seed", 0)),
+		"p_course_version": GhostRun.COURSE_VERSION_EVENTS if events else RR.COURSE_VERSION,
+		"p_physics_version": RR.PHYSICS_VERSION,
+	}
+	var result: Dictionary
+	var source := "event recordings"
+	if events:
+		result = await _authed_request(
+			"POST",
+			ConfigScript.project_url() + "/rest/v1/rpc/get_event_ghost_runs",
+			JSON.stringify(body),
+			false,
+			true
+		)
+		if int(result.get("status", 0)) == 404:
+			source = "server not ready for events"
+			result = {"ok": false, "status": 404, "data": []}
+	else:
+		source = "layout 5 recordings"
+		body["p_layout_version"] = published if cid.ends_with(":lv5") else 0
+		result = await _authed_request(
+			"POST",
+			ConfigScript.project_url() + "/rest/v1/rpc/get_ghost_runs",
+			JSON.stringify(body),
+			false,
+			true
+		)
 	if result.ok and result.data is Array:
+		var usable := 0
+		var reader = SupabaseGhostScript.new()
+		var world_course := GhostRun.COURSE_VERSION_EVENTS if events else RR.COURSE_VERSION
+		var world_layout := published if events else 0
+		for row in result.data:
+			var run = reader._from_row(row)
+			if run != null and run.is_valid() and run.matches_course(int(_challenge.get("course_seed", 0)), world_course, world_layout, RR.PHYSICS_VERSION):
+				usable += 1
+		MissionDiagScript.ghosts_fetched("ok, " + source, result.data.size(), usable)
 		DailyChallengeScript.remember_ghosts(_ghost_cache, key, result.data, int(Time.get_unix_time_from_system()))
 		_roster.erase(key)
+	else:
+		MissionDiagScript.ghosts_fetched("failed %d, %s" % [int(result.get("status", 0)), source], 0, 0)
 
 
 func _build_roster() -> void:
@@ -1110,7 +1139,9 @@ func _build_roster() -> void:
 		if _daily_stop or not _pre_match_network_allowed():
 			_log_daily_stage("roster", {"count": picked.size(), "error": "cancelled"})
 			return
-		picked.append(FallbackScript.make(seed, slot, layout, challenge_id))
+		var published := DailyChallengeScript.published_layout_version(_challenge)
+		var fill_layout := DailyChallengeScript.EVENTS_LAYOUT_VERSION if published >= DailyChallengeScript.EVENTS_LAYOUT_VERSION else 0
+		picked.append(FallbackScript.make(seed, slot, layout, challenge_id, fill_layout))
 		slot += 1
 		made += 1
 		if made % 8 == 0:
@@ -1194,6 +1225,7 @@ func _flush_uploads() -> void:
 			break
 		_ghost_inflight[key] = true
 		var outcome := await _upload_ghost_row(row)
+		MissionDiagScript.ghost_upload("sent" if outcome == "acked" else "not sent yet (%s)" % outcome)
 		_ghost_inflight.erase(key)
 		_settle_ghost_upload(key, outcome)
 	_ghost_flushing = false
@@ -1257,6 +1289,33 @@ func _remember_ghost_upload(run) -> bool:
 	return true
 
 
+func ghost_upload_request(replay) -> Dictionary:
+	var challenge_id := str(replay.challenge_id)
+	var events := int(replay.layout_version) >= DailyChallengeScript.EVENTS_LAYOUT_VERSION
+	var body := {
+		"p_client_run_id": str(replay.run_id),
+		"p_challenge_id": challenge_id,
+		"p_course_seed": int(replay.course_seed),
+		"p_course_version": int(replay.course_version),
+		"p_physics_version": int(replay.physics_version),
+		"p_layout_version": DailyChallengeScript.current_layout_version() if challenge_id.ends_with(":lv5") else 0,
+		"p_display_name": replay.label(),
+		# The server stores the skin as its index.
+		"p_fish_id": maxi(0, RR.FISH_IDS.find(str(replay.fish_id))),
+		"p_hat_id": int(replay.hat_id),
+		"p_flap_ticks": _ticks_array(replay.legacy_flap_ticks()),
+		"p_death_tick": int(replay.death_tick),
+		"p_score": int(replay.score),
+	}
+	if events:
+		# Event replays are read back with the ticks as recorded, not the old
+		# numbering, and need the cave holds.
+		body["p_layout_version"] = DailyChallengeScript.EVENTS_LAYOUT_VERSION
+		body["p_flap_ticks"] = _ticks_array(replay.flap_ticks)
+		body["p_hold_spans"] = _ticks_array(replay.hold_spans)
+	return {"rpc": "submit_event_ghost_run" if events else "submit_ghost_run", "body": body, "events": events}
+
+
 func _upload_ghost_row(row: Dictionary) -> String:
 	var replay = _load_queued_replay(row)
 	if replay == null:
@@ -1265,30 +1324,19 @@ func _upload_ghost_row(row: Dictionary) -> String:
 		return "terminal:player_mismatch"
 	if int(replay.score) != int(row.get("score", -1)) or int(replay.course_seed) != int(row.get("course_seed", -1)):
 		return "terminal:replay_mismatch"
-	var challenge_id := str(replay.challenge_id)
-	var layout_version := DailyChallengeScript.current_layout_version() if challenge_id.ends_with(":lv5") else 0
-	var body := {
-		"p_client_run_id": str(replay.run_id),
-		"p_challenge_id": challenge_id,
-		"p_course_seed": int(replay.course_seed),
-		"p_course_version": int(replay.course_version),
-		"p_physics_version": int(replay.physics_version),
-		"p_layout_version": layout_version,
-		"p_display_name": replay.label(),
-		"p_fish_id": int(replay.fish_id),
-		"p_hat_id": int(replay.hat_id),
-		"p_flap_ticks": _ticks_array(replay.legacy_flap_ticks() if replay.has_method("legacy_flap_ticks") else replay.flap_ticks),
-		"p_death_tick": int(replay.death_tick),
-		"p_score": int(replay.score),
-	}
+	var request := ghost_upload_request(replay)
+	var events: bool = request.events
 	var result: Dictionary = await _authed_request(
 		"POST",
-		ConfigScript.project_url() + "/rest/v1/rpc/submit_ghost_run",
-		JSON.stringify(body),
+		ConfigScript.project_url() + "/rest/v1/rpc/" + str(request.rpc),
+		JSON.stringify(request.body),
 		true,
 		true,
 		false
 	)
+	# Keep the recording queued until the server has the event upload.
+	if events and int(result.get("status", 0)) == 404:
+		return "retry"
 	var payload: Dictionary = result.get("data", {}) if typeof(result.get("data", null)) == TYPE_DICTIONARY else {}
 	if bool(result.get("ok", false)) and not bool(payload.get("ok", true)):
 		var reason := str(payload.get("reason", ""))

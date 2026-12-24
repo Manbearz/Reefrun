@@ -119,6 +119,8 @@ func _run() -> void:
 	var game_source := FileAccess.get_file_as_string("res://scenes/game/game.gd")
 	var lab_source := FileAccess.get_file_as_string("res://scripts/events/event_lab.gd")
 	_check("public_release_hides_the_menu", game_source.contains("if EventLab.allowed():") and lab_source.contains("monetization_mode()") and lab_source.contains("diagnostic") and lab_source.contains("OS.has_feature(\"editor\")"))
+	var menu_source := FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
+	_check("layout6_daily_test_is_diagnostic_only", menu_source.contains("LAYOUT 6 DAILY TEST") and menu_source.contains("diagnostic_daily_allowed()") and menu_source.contains("begin_diagnostic_daily()"))
 	var project := FileAccess.get_file_as_string("res://project.godot")
 	_check("physics_unchanged", project.contains("common/physics_interpolation=true") and project.contains("common/physics_ticks_per_second=60"))
 

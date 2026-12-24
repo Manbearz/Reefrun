@@ -48,7 +48,13 @@ func fill_spread(tree: SceneTree, course_seed: int, layout: Array, local_player_
 
 
 func _fallback_layout(challenge_id: String) -> int:
+	# Unlimited has no challenge id and swims the four-event course.
 	if challenge_id == "":
+		return GhostRunScript.LAYOUT_EVENTS
+	# Daily ghosts follow the layout written in the published challenge id.
+	if challenge_id.ends_with(":lv6"):
+		return GhostRunScript.LAYOUT_EVENTS
+	if challenge_id.begins_with("daily:"):
 		return 0
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree == null:
@@ -59,10 +65,6 @@ func _fallback_layout(challenge_id: String) -> int:
 	var live: Dictionary = session.current_challenge()
 	if str(live.get("challenge_id", "")) != challenge_id:
 		return 0
-	# This client plays the four-event course on Daily even while production
-	# still publishes layout 5. Ghosts have to match the course being played.
-	if challenge_id.begins_with("daily:"):
-		return GhostRunScript.LAYOUT_EVENTS
 	return int(live.get("dive_layout_version", live.get("layout_version", 0)))
 
 
@@ -72,15 +74,21 @@ func collect_reals(course_seed: int, local_player_id: String, local_run_id: Stri
 	var challenge := {}
 	if challenge_id != "":
 		challenge = {"challenge_id": challenge_id, "course_seed": course_seed, "course_version": RR.COURSE_VERSION, "physics_version": RR.PHYSICS_VERSION}
-		var tree := Engine.get_main_loop() as SceneTree
-		if tree != null:
-			var session := tree.root.get_node_or_null("/root/GameSession")
-			if session != null:
-				var live: Dictionary = session.current_challenge()
-				if str(live.get("challenge_id", "")) == challenge_id:
-					var played := GhostRunScript.LAYOUT_EVENTS if challenge_id.begins_with("daily:") else int(live.get("dive_layout_version", 0))
-					challenge["dive_layout_version"] = played
-					challenge["layout_version"] = played
+		var played := _fallback_layout(challenge_id)
+		if challenge_id.begins_with("daily:"):
+			challenge["dive_layout_version"] = played
+			challenge["layout_version"] = played
+			if played >= GhostRunScript.LAYOUT_EVENTS:
+				challenge["course_version"] = GhostRunScript.COURSE_VERSION_EVENTS
+		else:
+			var tree := Engine.get_main_loop() as SceneTree
+			if tree != null:
+				var session := tree.root.get_node_or_null("/root/GameSession")
+				if session != null:
+					var live: Dictionary = session.current_challenge()
+					if str(live.get("challenge_id", "")) == challenge_id:
+						challenge["dive_layout_version"] = played
+						challenge["layout_version"] = played
 	for run in _runs_from_repo(course_seed, challenge_id):
 		if not _accept_real(run, course_seed, local_player_id, local_run_id, seen, challenge):
 			continue

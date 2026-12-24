@@ -15,6 +15,8 @@ var player_id: String = ""
 var course_seed: int = 0
 var match_mode: String = ""
 var practice_daily: bool = false
+# Diagnostic layout 6 Daily. Memory only. Uses the Daily swim without a server claim.
+var diagnostic_daily: bool = false
 # Editor-run memory only. Never written by _save.
 var editor_daily_test_active: bool = false
 var editor_daily_test_lives: int = -1
@@ -817,6 +819,7 @@ func _ensure_player_id() -> bool:
 
 func start_match(mode: String = "") -> void:
 	end_practice_daily()
+	end_diagnostic_daily()
 	var picked := mode if mode != "" else match_mode
 	if picked == MODE_DAILY:
 		push_warning("[rpc] claim_daily_attempt status=0 error=start_without_claim")
@@ -873,6 +876,55 @@ func editor_daily_test_allowed() -> bool:
 	return OS.has_feature("editor") and not OS.has_feature("template")
 
 
+func diagnostic_daily_allowed() -> bool:
+	if OS.has_feature("editor") and not OS.has_feature("template"):
+		return true
+	var config = load("res://scripts/ads/ad_config.gd")
+	if config == null or not config.has_method("monetization_mode"):
+		return false
+	return str(config.monetization_mode()) == "diagnostic"
+
+
+func diagnostic_daily_active() -> bool:
+	return diagnostic_daily and diagnostic_daily_allowed()
+
+
+func begin_diagnostic_daily() -> bool:
+	if not diagnostic_daily_allowed():
+		return false
+	end_practice_daily()
+	var day := DailyChallengeScript.challenge_date_from_unix(int(Time.get_unix_time_from_system()))
+	var seed := DailyChallengeScript.derive_seed(day)
+	var challenge := {
+		"challenge_id": DailyChallengeScript.layout_challenge_id(day, RR.COURSE_VERSION, RR.PHYSICS_VERSION, DailyChallengeScript.EVENTS_LAYOUT_VERSION),
+		"challenge_date": day,
+		"course_seed": seed,
+		"course_version": RR.COURSE_VERSION,
+		"physics_version": RR.PHYSICS_VERSION,
+		"dive_layout_version": DailyChallengeScript.EVENTS_LAYOUT_VERSION,
+		"server_confirmed": false,
+	}
+	if seed == 0:
+		return false
+	practice_daily = false
+	diagnostic_daily = true
+	match_mode = MODE_DAILY
+	commit_match_challenge(challenge)
+	last_score = 0
+	last_rank = RR.GHOST_COUNT + 1
+	last_alive_at_death = RR.GHOST_COUNT
+	return true
+
+
+func end_diagnostic_daily() -> void:
+	if not diagnostic_daily:
+		return
+	diagnostic_daily = false
+	if match_mode == MODE_DAILY and not practice_daily:
+		match_mode = MODE_UNLIMITED
+		active_challenge = {}
+
+
 func editor_daily_test_enabled() -> bool:
 	return editor_daily_test_allowed() and editor_daily_test_active
 
@@ -921,6 +973,7 @@ func begin_editor_daily_test(challenge: Dictionary) -> bool:
 
 func begin_claimed_daily(challenge: Dictionary) -> void:
 	end_practice_daily()
+	end_diagnostic_daily()
 	if str(challenge.get("attempt_id", "")).strip_edges() == "":
 		push_warning("[rpc] claim_daily_attempt status=0 error=missing_attempt")
 		return
@@ -991,7 +1044,7 @@ func prepare_dive_test(test_seed: int) -> void:
 
 
 func record_run(score: int, rank: int, alive_at_death: int, upload: bool = true, unlimited_run_id: String = "") -> void:
-	if practice_daily or DiveTestMode.engaged():
+	if practice_daily or diagnostic_daily_active() or DiveTestMode.engaged():
 		return
 	var signature := "%s|%d|%d|%d" % [_result_token(), score, rank, alive_at_death]
 	if signature != _result_signature:
@@ -1052,7 +1105,7 @@ func _result_token() -> String:
 
 
 func _upload_recorded_run() -> void:
-	if _result_upload_started or practice_daily or DiveTestMode.engaged():
+	if _result_upload_started or practice_daily or diagnostic_daily_active() or DiveTestMode.engaged() or EventLab.engaged():
 		return
 	_result_upload_started = true
 	var backend := get_node_or_null("/root/Backend")
@@ -1451,7 +1504,7 @@ func remember_referral_code(code: String) -> bool:
 
 
 func remember_mission_run(run_id: String, pipes: int, seconds: int, gameplay_coins: int, dive: Dictionary = {}, upload: bool = true) -> void:
-	var diagnostic := editor_daily_test_enabled() or DiveTestMode.engaged() or EventLab.engaged()
+	var diagnostic := editor_daily_test_enabled() or diagnostic_daily_active() or DiveTestMode.engaged() or EventLab.engaged()
 	if not DailyMissionsScript.should_report(match_mode, practice_daily, diagnostic):
 		return
 	var entered := int(dive.get("dives_entered", 0))

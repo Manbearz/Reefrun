@@ -29,6 +29,89 @@ static var last_error := "none"
 static var last_sync := "never this launch"
 static var remote_slots: Array = []
 static var overwrite := "no server board applied this launch"
+static var standing := {}
+
+const CROWN_ORDER := ["", "bronze", "silver", "gold"]
+
+
+static func standing_started(total: int, loaded: int, mode: String) -> void:
+	if not enabled():
+		return
+	standing = {
+		"mode": mode, "total": total, "loaded": loaded, "surviving": total,
+		"crown": "bronze", "best": "bronze", "expected": 0, "awarded": 0, "done": false,
+	}
+
+
+# surviving counts the local fish, so 1 means it is the last one.
+static func standing_count(surviving: int, crown: String) -> void:
+	if not enabled() or standing.is_empty() or bool(standing.done):
+		return
+	standing.surviving = surviving
+	standing.crown = crown
+	if CROWN_ORDER.find(crown) > CROWN_ORDER.find(standing.best):
+		standing.best = crown
+
+
+static func standing_finished(surviving: int, crown: String, expected: int, awarded: int) -> void:
+	if not enabled() or standing.is_empty():
+		return
+	standing_count(surviving, crown)
+	standing.expected = expected
+	standing.awarded = awarded
+	standing.done = true
+
+
+static func standing_lines() -> String:
+	if standing.is_empty():
+		return "Fish standing: no run this launch"
+	return "\n".join([
+		"Fish standing (%s run, %s):" % [standing.mode, "at your finish" if standing.done else "not finished"],
+		"  total %d, surviving %d (you included), eliminated %d" % [standing.total, standing.surviving, int(standing.total) - int(standing.surviving)],
+		"  competitors loaded %d of %d" % [standing.loaded, int(standing.total) - 1],
+		"  crown %s, best %s" % [standing.crown, standing.best],
+		"  bonus expected %d, awarded %d" % [standing.expected, standing.awarded],
+	])
+
+
+static var ghost_fetch := {}
+static var ghost_field := {}
+static var ghost_saved := "no run finished this launch"
+
+
+static func ghosts_fetched(status: String, received: int, compatible: int) -> void:
+	if not enabled():
+		return
+	ghost_fetch = {"status": status, "received": received, "compatible": compatible}
+
+
+static func ghosts_spawned(recorded: int, simulated: int, sprites: int, replaced: int) -> void:
+	if not enabled():
+		return
+	ghost_field = {"recorded": recorded, "simulated": simulated, "sprites": sprites, "replaced": replaced}
+
+
+static func ghost_upload(text: String) -> void:
+	if not enabled():
+		return
+	ghost_saved = text
+
+
+static func ghost_lines() -> String:
+	var out := PackedStringArray(["Ghosts:"])
+	if ghost_fetch.is_empty():
+		out.append("  server request: none this launch (only a scored online Daily asks)")
+		out.append("  recordings requested 0, received 0, compatible 0, incompatible 0")
+	else:
+		out.append("  server request: %s" % ghost_fetch.status)
+		out.append("  recordings requested up to 12, received %d, compatible %d, incompatible %d" % [ghost_fetch.received, ghost_fetch.compatible, int(ghost_fetch.received) - int(ghost_fetch.compatible)])
+	if ghost_field.is_empty():
+		out.append("  no field spawned yet")
+	else:
+		out.append("  recorded ghosts spawned %d, simulated fish spawned %d" % [ghost_field.recorded, ghost_field.simulated])
+		out.append("  drawn as sprites %d, wrong-course replaced %d" % [ghost_field.sprites, ghost_field.replaced])
+	out.append("  this run's recording: %s" % ghost_saved)
+	return "\n".join(out)
 
 
 static func enabled() -> bool:
@@ -192,6 +275,8 @@ static func report(session: Node, backend: Node) -> String:
 				"best " if str(mission.get("rule", "")) in BEST_RULES else "+", _run_value(mission, run), now])
 		this_run = "\n".join(lines)
 	return "\n".join([
+		standing_lines(),
+		ghost_lines(),
 		"Stored in: Supabase (phone keeps a cached copy and an upload queue)",
 		"Player: %s   session: %s" % [mask(str(session.player_id)), mask(uid)],
 		"Supabase: %s, %s" % ["configured" if backend.is_configured() else "NOT configured", status],
