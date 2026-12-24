@@ -40,6 +40,8 @@ var pending_unlimited_score: int = 0
 var pending_unlimited_name: String = ""
 var pending_unlimited_run_id: String = ""
 var pending_unlimited_terminal: bool = false
+var pending_unlimited_week: String = ""
+var pending_unlimited_month: String = ""
 var pending_claim_key: String = ""
 var pending_daily_start: Dictionary = {}
 var daily_attempt_challenge: String = ""
@@ -693,6 +695,8 @@ func _clear_local_account(notice: String, restore_phase: String) -> bool:
 	pending_unlimited_name = ""
 	pending_unlimited_run_id = ""
 	pending_unlimited_terminal = false
+	pending_unlimited_week = ""
+	pending_unlimited_month = ""
 	pending_claim_key = ""
 	pending_daily_start = {}
 	daily_attempt_challenge = ""
@@ -896,12 +900,12 @@ func begin_diagnostic_daily() -> bool:
 	var day := DailyChallengeScript.challenge_date_from_unix(int(Time.get_unix_time_from_system()))
 	var seed := DailyChallengeScript.derive_seed(day)
 	var challenge := {
-		"challenge_id": DailyChallengeScript.layout_challenge_id(day, RR.COURSE_VERSION, RR.PHYSICS_VERSION, DailyChallengeScript.EVENTS_LAYOUT_VERSION),
+		"challenge_id": DailyChallengeScript.layout_challenge_id(day, RR.COURSE_VERSION, RR.PHYSICS_VERSION, DailyChallengeScript.WIDE_LAYOUT_VERSION),
 		"challenge_date": day,
 		"course_seed": seed,
 		"course_version": RR.COURSE_VERSION,
 		"physics_version": RR.PHYSICS_VERSION,
-		"dive_layout_version": DailyChallengeScript.EVENTS_LAYOUT_VERSION,
+		"dive_layout_version": DailyChallengeScript.WIDE_LAYOUT_VERSION,
 		"server_confirmed": false,
 	}
 	if seed == 0:
@@ -1120,7 +1124,7 @@ func _upload_recorded_run() -> void:
 	if match_mode != MODE_UNLIMITED or last_score <= 0:
 		return
 	if backend.has_method("submit_unlimited_score"):
-		backend.submit_unlimited_score(last_score, name)
+		backend.submit_unlimited_score(last_score, name, pending_unlimited_run_id)
 
 
 func accept_reward_grant(grant_key: String) -> bool:
@@ -1363,6 +1367,8 @@ func _load() -> void:
 	pending_unlimited_name = str(cfg.get_value("pending", "unlimited_name", ""))
 	pending_unlimited_run_id = str(cfg.get_value("pending", "unlimited_run_id", "")).strip_edges()
 	pending_unlimited_terminal = bool(cfg.get_value("pending", "unlimited_terminal", false))
+	pending_unlimited_week = str(cfg.get_value("pending", "unlimited_week", "")).strip_edges()
+	pending_unlimited_month = str(cfg.get_value("pending", "unlimited_month", "")).strip_edges()
 	pending_claim_key = str(cfg.get_value("pending", "claim_key", "")).strip_edges()
 	pending_daily_start = _decode_json_dict(str(cfg.get_value("pending", "daily_start", "{}")))
 	daily_attempt_challenge = str(cfg.get_value("pending", "daily_challenge", "")).strip_edges()
@@ -1469,6 +1475,8 @@ func _build_profile_cfg() -> ConfigFile:
 	cfg.set_value("pending", "unlimited_name", pending_unlimited_name)
 	cfg.set_value("pending", "unlimited_run_id", pending_unlimited_run_id)
 	cfg.set_value("pending", "unlimited_terminal", pending_unlimited_terminal)
+	cfg.set_value("pending", "unlimited_week", pending_unlimited_week)
+	cfg.set_value("pending", "unlimited_month", pending_unlimited_month)
 	cfg.set_value("pending", "claim_key", pending_claim_key)
 	cfg.set_value("pending", "daily_start", JSON.stringify(pending_daily_start))
 	cfg.set_value("pending", "daily_challenge", daily_attempt_challenge)
@@ -1944,8 +1952,39 @@ func _finalize_row(id: String, score: int, player_label: String, source: Diction
 	}
 
 
+func unlimited_week_key(unix_utc: int = -1) -> String:
+	if unix_utc < 0:
+		unix_utc = int(Time.get_unix_time_from_system())
+	var day := Time.get_datetime_dict_from_unix_time(unix_utc)
+	var back := (int(day.weekday) + 6) % 7
+	var monday := Time.get_datetime_dict_from_unix_time(unix_utc - back * 86400)
+	return "%04d-%02d-%02d" % [int(monday.year), int(monday.month), int(monday.day)]
+
+
+func unlimited_month_key(unix_utc: int = -1) -> String:
+	if unix_utc < 0:
+		unix_utc = int(Time.get_unix_time_from_system())
+	var day := Time.get_datetime_dict_from_unix_time(unix_utc)
+	return "%04d-%02d" % [int(day.year), int(day.month)]
+
+
+func pending_unlimited_period_open() -> bool:
+	if pending_unlimited_score <= 0 or pending_unlimited_terminal:
+		return false
+	# A score earned before these keys existed is tied to the period it is
+	# first seen in, then dropped if that weekly or monthly board ends.
+	if pending_unlimited_week == "" or pending_unlimited_month == "":
+		pending_unlimited_week = unlimited_week_key()
+		pending_unlimited_month = unlimited_month_key()
+		_save()
+	if pending_unlimited_week == unlimited_week_key() and pending_unlimited_month == unlimited_month_key():
+		return true
+	mark_pending_unlimited_terminal()
+	return false
+
+
 func has_pending_unlimited() -> bool:
-	return pending_unlimited_score > 0 and not pending_unlimited_terminal
+	return pending_unlimited_period_open()
 
 
 func remember_pending_unlimited(score: int, player_label: String, run_id: String = "") -> void:
@@ -1955,6 +1994,8 @@ func remember_pending_unlimited(score: int, player_label: String, run_id: String
 	pending_unlimited_name = player_label
 	pending_unlimited_run_id = run_id.strip_edges()
 	pending_unlimited_terminal = false
+	pending_unlimited_week = unlimited_week_key()
+	pending_unlimited_month = unlimited_month_key()
 	_save()
 
 
@@ -1972,6 +2013,8 @@ func clear_pending_unlimited_if(score: int) -> void:
 	pending_unlimited_name = ""
 	pending_unlimited_run_id = ""
 	pending_unlimited_terminal = false
+	pending_unlimited_week = ""
+	pending_unlimited_month = ""
 	_save()
 
 

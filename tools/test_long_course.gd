@@ -87,7 +87,7 @@ func _run() -> void:
 	var unlimited_run: Dictionary = _fast_forward(unlimited, true, UNLIMITED_MARKS, UNLIMITED_TARGET, historical_seed, "unlimited")
 	ok = _check("unlimited_run", bool(unlimited_run["ok"])) and ok
 	ok = _check("unlimited_matches_seed", _matches_grown(unlimited, historical_seed)) and ok
-	ok = _check("same_obstacles", _same_obstacles(daily_layout, unlimited.layout, UNLIMITED_TARGET)) and ok
+	ok = _check("unlimited_openings_differ_from_daily", _openings_differ(daily_layout, unlimited.layout, UNLIMITED_TARGET)) and ok
 	ok = _check("unlimited_schedule", _test_schedule(unlimited)) and ok
 	unlimited.free()
 	ok = _check("progress_untouched", int(session.games_played) == saved_games and int(session.coins) == saved_coins) and ok
@@ -330,7 +330,7 @@ func _test_schedule(game) -> bool:
 	var ev: GameplayEvents = game._events
 	if ev == null or ev.state != GameplayEvents.State.NORMAL or not ev.pipes_allowed():
 		return false
-	if int(ev.rotation_layout) != EventRotation.LAYOUT_EVENTS:
+	if int(ev.rotation_layout) != GhostRun.LAYOUT_WIDE:
 		push_error("[long-course] unlimited stayed off the four-event cycle")
 		return false
 	var seen := {}
@@ -597,7 +597,10 @@ func _clock_harpoons(game, dt: float) -> void:
 
 
 func _matches_grown(game, seed: int) -> bool:
-	var grown := _grow(seed, game.layout.size())
+	var placement := CourseBuilderScript.PLACEMENT_LEGACY
+	if game.has_method("_pipe_placement"):
+		placement = int(game._pipe_placement())
+	var grown := _grow(seed, game.layout.size(), placement)
 	var expected: Array = grown["layout"]
 	if expected.size() != game.layout.size():
 		push_error("[long-course] layout %d vs %d" % [game.layout.size(), expected.size()])
@@ -613,7 +616,7 @@ func _matches_grown(game, seed: int) -> bool:
 	var lane_target := int(game.layout.size())
 	if int(game._harpoon_lane_cursor) > lane_target:
 		lane_target = int(game._harpoon_lane_cursor)
-		lanes = _grow(seed, lane_target)["lanes"]
+		lanes = _grow(seed, lane_target, placement)["lanes"]
 	if game._harpoon_lanes != lanes:
 		push_error("[long-course] harpoon lanes %d vs %d cursor=%d layout=%d" % [
 			game._harpoon_lanes.size(), lanes.size(), int(game._harpoon_lane_cursor), game.layout.size(),
@@ -629,8 +632,8 @@ func _matches_grown(game, seed: int) -> bool:
 	return true
 
 
-func _grow(seed: int, target: int) -> Dictionary:
-	var built: Dictionary = CourseBuilderScript.generate(seed)
+func _grow(seed: int, target: int, placement: int = CourseBuilderScript.PLACEMENT_LEGACY) -> Dictionary:
+	var built: Dictionary = CourseBuilderScript.generate(seed, RR.PIPE_COUNT, 0, placement)
 	var layout: Array = []
 	for spec in built["layout"]:
 		layout.append((spec as Dictionary).duplicate())
@@ -638,7 +641,14 @@ func _grow(seed: int, target: int) -> Dictionary:
 	var guard := 0
 	while layout.size() < target and guard < 40:
 		guard += 1
-		var chunk: Dictionary = CourseBuilderScript.continuation(seed, layout.size())
+		var prev: Dictionary = layout[layout.size() - 1]
+		var chunk: Dictionary = CourseBuilderScript.continuation(
+			seed,
+			layout.size(),
+			placement,
+			float(prev.get("gap_y", -1.0)),
+			float(prev.get("gap_h", -1.0))
+		)
 		var placed: Array = CourseBuilderScript.placed_specs(layout, chunk.get("layout", []))
 		if placed.is_empty():
 			break
@@ -699,6 +709,16 @@ func _same_obstacles(a: Array, b: Array, minimum: int) -> bool:
 		if not _same_obstacle(a[i], b[i]):
 			return false
 	return true
+
+
+func _openings_differ(a: Array, b: Array, minimum: int) -> bool:
+	var n := mini(a.size(), b.size())
+	if n <= minimum:
+		return false
+	for i in n:
+		if not is_equal_approx(float(a[i].get("gap_y", 0.0)), float(b[i].get("gap_y", 0.0))):
+			return true
+	return false
 
 
 func _same_obstacle(a: Dictionary, b: Dictionary) -> bool:

@@ -69,7 +69,7 @@ func _test_store() -> bool:
 
 func _test_fill() -> bool:
 	var seed := 777001
-	var built: Dictionary = CourseBuilderScript.generate(seed)
+	var built: Dictionary = CourseBuilderScript.generate(seed, RR.PIPE_COUNT, 0, CourseBuilderScript.PLACEMENT_WIDE)
 	var layout: Array = built["layout"]
 	var filler = GhostMatchScript.new()
 	var empty: Array = filler.fill_competitors(seed, layout, "local_me")
@@ -116,6 +116,9 @@ func _test_fill() -> bool:
 func _real(seed: int, player_id: String, run_id: String, name: String):
 	var run = GhostRunScript.new()
 	run.course_seed = seed
+	run.course_version = GhostRunScript.COURSE_VERSION_WIDE
+	run.layout_version = GhostRunScript.LAYOUT_WIDE
+	run.version = GhostRunScript.VERSION_HOLDS
 	run.display_name = name
 	run.player_name = name
 	run.fish_id = "fish_blue"

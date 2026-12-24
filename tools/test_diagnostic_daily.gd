@@ -1,6 +1,6 @@
 extends "res://tools/test_daily_events.gd"
 
-# Diagnostic layout 6 Daily uses the real Daily swim and writes nothing permanent.
+# Diagnostic layout 7 Daily uses the real Daily swim and writes nothing permanent.
 # Godot --headless --path . --script res://tools/test_diagnostic_daily.gd
 
 func _init() -> void:
@@ -42,14 +42,14 @@ func _run() -> void:
 	_check("started", session.begin_diagnostic_daily())
 	var challenge: Dictionary = session.current_challenge()
 	_check("uses_daily_mode", session.match_mode == session.MODE_DAILY and session.diagnostic_daily_active() and not session.practice_daily)
-	_check("local_layout6_id", str(challenge.get("challenge_id", "")).ends_with(":lv6") and int(challenge.get("dive_layout_version", 0)) == 6 and not bool(challenge.get("server_confirmed", true)), str(challenge))
+	_check("local_layout7_id", str(challenge.get("challenge_id", "")).ends_with(":lv7") and int(challenge.get("dive_layout_version", 0)) == 7 and not bool(challenge.get("server_confirmed", true)), str(challenge))
 	_check("cannot_submit_or_upload", not DailyChallenge.may_submit(challenge))
 	var wallet := int(session.coins)
 	var attempts := int(session.daily_attempt_used)
 	var best := int(session.best_score_daily)
 	var missions: int = session.pending_mission_runs.size()
 	var game = await _boot()
-	_check("events_stay_on_daily_path", game._events != null and int(game._events.rotation_layout) == EventRotation.LAYOUT_EVENTS and int(game._daily_events_layout()) == 6, "layout=%s daily=%s" % [game._events.rotation_layout if game._events else "none", game._daily_events_layout()])
+	_check("events_stay_on_daily_path", game._events != null and int(game._events.rotation_layout) == DailyChallenge.WIDE_LAYOUT_VERSION and int(game._daily_events_layout()) == 7, "layout=%s daily=%s" % [game._events.rotation_layout if game._events else "none", game._daily_events_layout()])
 	game._run_coins = 2
 	game._grant_event_coin()
 	_check("wallet_ignores_diagnostic_coins", int(session.coins) == wallet and int(game._run_coins) == 3, "wallet=%s run=%s" % [session.coins, game._run_coins])

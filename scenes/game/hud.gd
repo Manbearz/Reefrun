@@ -85,7 +85,7 @@ func apply_screen_layout() -> void:
 		var base: Vector2 = entry["base"]
 		node.position = base + Vector2(0.0, inset)
 	if feed_row:
-		feed_row.position.y = RR.screen_bottom() - 92.0 - RR.display_insets(RR.screen_size()).w
+		_place_feed()
 
 
 func _track_top(node: CanvasItem) -> void:
@@ -329,6 +329,7 @@ func _build_feed() -> void:
 	feed_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	feed_row.position = Vector2(12, RR.screen_bottom() - 92.0)
 	feed_row.size = Vector2(RR.VIEW_W - 24.0, FEED_BOX_H)
+	_place_feed()
 	add_child(feed_row)
 	feed_name = SpriteTextScript.new()
 	feed_name.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -343,28 +344,45 @@ func _build_feed() -> void:
 
 func show_elimination(player_name: String) -> void:
 	var name := player_name.strip_edges().substr(0, GameSession.NAME_MAX_LEN)
-	var rest := " WIPED OUT"
-	var name_w := feed_name.layout_width(name, FEED_NAME_GLYPH)
-	var rest_w := feed_text.layout_width(rest, FEED_GLYPH)
-	var name_h := FEED_NAME_GLYPH
-	var limit := feed_row.size.x
-	if name_w + rest_w > limit and name_w > 1.0:
-		name_h = FEED_NAME_GLYPH * maxf(0.0, limit - rest_w) / name_w
-		name_w = maxf(0.0, limit - rest_w)
+	var rest := "WIPED OUT"
+	var limit := RR.VIEW_W - 24.0
+	var name_h := FEED_GLYPH * 1.5
+	var name_w := feed_name.layout_width(name, name_h)
+	if name_w > limit and name_w > 1.0:
+		name_h = name_h * limit / name_w
+		name_w = limit
+	var name_box_h := name_h + 4.0
+	var rest_box_h := FEED_GLYPH + 4.0
+	feed_row.size = Vector2(limit, name_box_h + rest_box_h)
 	feed_name.visible = true
 	feed_name.position = Vector2.ZERO
-	feed_name.configure(name, name_h, Vector2(maxf(name_w, 1.0), FEED_BOX_H), HORIZONTAL_ALIGNMENT_LEFT)
+	feed_name.configure(name, name_h, Vector2(limit, name_box_h), HORIZONTAL_ALIGNMENT_CENTER)
 	feed_text.visible = true
-	feed_text.position = Vector2(name_w, 0.0)
-	feed_text.configure(rest, FEED_GLYPH, Vector2(maxf(rest_w, 1.0), FEED_BOX_H), HORIZONTAL_ALIGNMENT_LEFT)
+	feed_text.position = Vector2(0.0, name_box_h)
+	feed_text.configure(rest, FEED_GLYPH, Vector2(limit, rest_box_h), HORIZONTAL_ALIGNMENT_CENTER)
+	_place_feed()
 	_present_feed()
 
 
 func show_feed(text: String) -> void:
 	feed_name.visible = false
+	feed_row.size = Vector2(RR.VIEW_W - 24.0, FEED_BOX_H)
 	feed_text.position = Vector2.ZERO
 	feed_text.configure(text, FEED_GLYPH, feed_row.size, HORIZONTAL_ALIGNMENT_LEFT)
+	_place_feed()
 	_present_feed()
+
+
+func _place_feed() -> void:
+	if feed_row == null:
+		return
+	var screen := RR.screen_bottom()
+	var inset := RR.display_insets(RR.screen_size()).w
+	# Center of the notice sits about 93.5% down, then rises only as far as the
+	# home-indicator inset requires.
+	var y := screen * 0.935 - feed_row.size.y * 0.5
+	var lowest := screen - inset - 6.0 - feed_row.size.y
+	feed_row.position = Vector2(12.0, minf(y, lowest))
 
 
 func _present_feed() -> void:

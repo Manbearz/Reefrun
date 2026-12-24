@@ -1,5 +1,6 @@
--- Roll layout 6 preparation back to the layout 5 publisher.
--- Refuse if any layout 6 challenge has already been published.
+-- Roll the layout 7 preparation back to the layout 5 publisher.
+-- Layout 6 is not published by that preparation. Refuse if any layout 6 or
+-- layout 7 challenge has already been published.
 -- Does not delete player rows, attempts, scores, ghosts, coins, or missions.
 
 begin;
@@ -7,9 +8,9 @@ begin;
 do $guard$
 begin
 	if exists (
-		select 1 from public.daily_challenges where challenge_id like '%:lv6'
+		select 1 from public.daily_challenges where challenge_id like '%:lv6' or challenge_id like '%:lv7'
 	) then
-		raise exception 'rollback refused: a layout 6 challenge is already published';
+		raise exception 'rollback refused: a layout 6 or layout 7 challenge is already published';
 	end if;
 end
 $guard$;

@@ -33,7 +33,9 @@ func _cached(course_seed: int, challenge_id: String) -> Array:
 		# The row's own layout says which course it flew. An event recording can
 		# sit under a challenge published as layout 5.
 		var expect_course := RR.COURSE_VERSION
-		if run.layout_version >= GhostRunScript.LAYOUT_EVENTS:
+		if run.layout_version >= GhostRunScript.LAYOUT_WIDE:
+			expect_course = GhostRunScript.COURSE_VERSION_WIDE
+		elif run.layout_version >= GhostRunScript.LAYOUT_EVENTS:
 			expect_course = GhostRunScript.COURSE_VERSION_EVENTS
 		if run.course_version != expect_course or run.physics_version != RR.PHYSICS_VERSION:
 			continue

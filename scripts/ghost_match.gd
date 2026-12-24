@@ -50,8 +50,10 @@ func fill_spread(tree: SceneTree, course_seed: int, layout: Array, local_player_
 func _fallback_layout(challenge_id: String) -> int:
 	# Unlimited has no challenge id and swims the four-event course.
 	if challenge_id == "":
-		return GhostRunScript.LAYOUT_EVENTS
+		return GhostRunScript.LAYOUT_WIDE
 	# Daily ghosts follow the layout written in the published challenge id.
+	if challenge_id.ends_with(":lv7"):
+		return GhostRunScript.LAYOUT_WIDE
 	if challenge_id.ends_with(":lv6"):
 		return GhostRunScript.LAYOUT_EVENTS
 	if challenge_id.begins_with("daily:"):
@@ -72,13 +74,24 @@ func collect_reals(course_seed: int, local_player_id: String, local_run_id: Stri
 	var picked: Array = []
 	var seen := {}
 	var challenge := {}
-	if challenge_id != "":
+	if challenge_id == "":
+		# Unlimited records the wide-pipe course. Older layout 6 recordings stay out.
+		challenge = {
+			"course_seed": course_seed,
+			"course_version": GhostRunScript.COURSE_VERSION_WIDE,
+			"layout_version": GhostRunScript.LAYOUT_WIDE,
+			"physics_version": RR.PHYSICS_VERSION,
+			"unlimited": true,
+		}
+	elif challenge_id != "":
 		challenge = {"challenge_id": challenge_id, "course_seed": course_seed, "course_version": RR.COURSE_VERSION, "physics_version": RR.PHYSICS_VERSION}
 		var played := _fallback_layout(challenge_id)
 		if challenge_id.begins_with("daily:"):
 			challenge["dive_layout_version"] = played
 			challenge["layout_version"] = played
-			if played >= GhostRunScript.LAYOUT_EVENTS:
+			if played >= GhostRunScript.LAYOUT_WIDE:
+				challenge["course_version"] = GhostRunScript.COURSE_VERSION_WIDE
+			elif played >= GhostRunScript.LAYOUT_EVENTS:
 				challenge["course_version"] = GhostRunScript.COURSE_VERSION_EVENTS
 		else:
 			var tree := Engine.get_main_loop() as SceneTree
@@ -144,7 +157,10 @@ func _accept_real(run, course_seed: int, local_player_id: String, local_run_id: 
 			return false
 	elif run.course_version != RR.COURSE_VERSION or run.physics_version != RR.PHYSICS_VERSION:
 		return false
-	if not challenge.is_empty() and not DailyChallengeScript.ghost_compatible(run, challenge):
+	if bool(challenge.get("unlimited", false)):
+		if str(run.challenge_id) != "":
+			return false
+	elif not challenge.is_empty() and not DailyChallengeScript.ghost_compatible(run, challenge):
 		return false
 	if run.source == GhostRunScript.SOURCE_FALLBACK:
 		return false

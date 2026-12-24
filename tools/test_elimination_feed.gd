@@ -1,6 +1,6 @@
 extends SceneTree
 
-## Elimination names are 21px, 150% of the original 14px. The rest of the feed stays 14px.
+## Elimination names sit above WIPED OUT, centered, and 50% larger than that line.
 
 func _initialize() -> void:
 	root.add_child(Runner.new())
@@ -23,6 +23,8 @@ class Runner extends Node:
 			return "score size changed"
 		if absf(float(hud.swimming_text.get("_glyph_h")) - 12.0) > 0.05:
 			return "swimming label size changed"
+		if GameSession.NAME_MAX_LEN != 7:
+			return "username limit is %s" % GameSession.NAME_MAX_LEN
 		var short := _measure(hud, "A")
 		if short != "":
 			return short
@@ -31,22 +33,26 @@ class Runner extends Node:
 		var alphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 		for i in alphabet.length():
 			var ch := alphabet.substr(i, 1)
-			var width: float = hud.feed_name.layout_width(ch.repeat(7), hud.FEED_NAME_GLYPH)
+			var width: float = hud.feed_name.layout_width(ch.repeat(7), hud.FEED_GLYPH * 1.5)
 			if width > widest:
 				widest = width
 				wide = ch
 		var long := _measure(hud, wide.repeat(7))
 		if long != "":
 			return long
+		if absf(_max_glyph(hud.feed_name) - hud.FEED_GLYPH * 1.5) > 0.4:
+			return "max username was scaled even though it fit"
+		hud.show_elimination(wide.repeat(12))
+		if str(hud.feed_name.get("_text")).length() != GameSession.NAME_MAX_LEN:
+			return "name longer than the limit was not trimmed"
 		hud.show_elimination("AL")
 		hud.show_elimination("REEFRUN")
 		if str(hud.feed_name.get("_text")) != "REEFRUN":
 			return "second elimination left %s" % hud.feed_name.get("_text")
 		if _glyph_count(hud.feed_name) != 7:
 			return "stacked elimination glyphs"
-		var gap := _gap(hud)
-		if gap < -0.5:
-			return "consecutive name overlapped the message"
+		if str(hud.feed_text.get("_text")) != "WIPED OUT":
+			return "wiped out text changed"
 		hud.show_feed("Harpoons incoming")
 		if hud.feed_name.visible:
 			return "other feed messages enlarged the name"
@@ -62,41 +68,52 @@ class Runner extends Node:
 			var resized := await _set_portrait(height)
 			if resized != "":
 				return resized
+			hud.show_elimination(wide.repeat(7))
 			hud.apply_screen_layout()
 			var fit := _measure(hud, wide.repeat(7))
 			if fit != "":
 				return "portrait %s %s" % [height, fit]
-			var bottom := float(hud.feed_row.position.y + hud.feed_row.size.y)
-			print("[feed] h=%.0f y=%.1f bottom=%.1f name=%.1f" % [height, hud.feed_row.position.y, bottom, _max_glyph(hud.feed_name)])
-			if bottom > RR.screen_bottom() + 0.5 or hud.feed_row.position.y < RR.screen_bottom() - 120.0:
-				return "portrait %s feed left its bottom slot" % height
+			var top := float(hud.feed_row.position.y)
+			var bottom := top + float(hud.feed_row.size.y)
+			var mid := (top + bottom) * 0.5
+			var frac := mid / RR.screen_bottom()
+			print("[feed] h=%.0f y=%.1f bottom=%.1f mid=%.3f name=%.1f" % [height, top, bottom, frac, _max_glyph(hud.feed_name)])
+			if bottom > RR.screen_bottom() - RR.display_insets(RR.screen_size()).w - 4.0:
+				return "portrait %s feed crossed the safe area" % height
+			if absf(frac - 0.935) > 0.002:
+				return "portrait %s feed center %.3f left 93.5 percent" % [height, frac]
 		return ""
 
 	func _measure(hud: Node, name: String) -> String:
 		hud.show_elimination(name)
 		var name_h := _max_glyph(hud.feed_name)
 		var rest_h := _max_glyph(hud.feed_text)
-		var gap := _gap(hud)
-		var right := float(hud.feed_row.position.x + hud.feed_text.position.x) + _right(hud.feed_text)
-		print("[feed] name=%s glyphs=%.1f/%.1f gap=%.1f right=%.1f" % [name, name_h, rest_h, gap, right])
-		if absf(name_h - hud.FEED_NAME_GLYPH) > 0.4:
-			return "name %s height %.2f" % [name, name_h]
+		var name_left := float(hud.feed_row.position.x) + _left(hud.feed_name)
+		var name_right := float(hud.feed_row.position.x) + _right(hud.feed_name)
+		var rest_left := float(hud.feed_row.position.x) + _left(hud.feed_text)
+		var rest_right := float(hud.feed_row.position.x) + _right(hud.feed_text)
+		var name_mid := (_left(hud.feed_name) + _right(hud.feed_name)) * 0.5
+		var rest_mid := (_left(hud.feed_text) + _right(hud.feed_text)) * 0.5
+		print("[feed] name=%s glyphs=%.1f/%.1f name_x=%.1f..%.1f rest_x=%.1f..%.1f" % [name, name_h, rest_h, name_left, name_right, rest_left, rest_right])
+		if name_h + 0.4 < rest_h * 1.5 and name_h < hud.FEED_GLYPH * 1.5 - 0.4:
+			return "name %s is not 50 percent larger than wiped out" % name
+		if absf(name_h / rest_h - 1.5) > 0.08:
+			return "name %s is not 150 percent of wiped out" % name
+		if name.length() <= 7 and name_h + 0.4 < hud.FEED_GLYPH * 1.5:
+			return "name %s was scaled down while it still fit" % name
+		if name_h <= rest_h + 0.4:
+			return "name %s is not larger than wiped out" % name
 		if absf(rest_h - hud.FEED_GLYPH) > 0.4:
 			return "wiped-out height %.2f" % rest_h
-		if absf(name_h / rest_h - 1.5) > 0.04:
-			return "name %s is not 150 percent of the original" % name
-		if gap < -0.5:
-			return "name %s overlaps wiped out" % name
-		if right > RR.VIEW_W - 4.0 or hud.feed_row.position.x < 0.0:
+		if _mid_y(hud.feed_name) + 1.0 >= _mid_y(hud.feed_text):
+			return "name %s is not above wiped out" % name
+		if absf(name_mid - hud.feed_row.size.x * 0.5) > 2.0 or absf(rest_mid - hud.feed_row.size.x * 0.5) > 2.0:
+			return "name %s is not centered" % name
+		if name_left < 4.0 or name_right > RR.VIEW_W - 4.0 or rest_left < 4.0 or rest_right > RR.VIEW_W - 4.0:
 			return "name %s leaves the screen" % name
-		var name_mid := _mid_y(hud.feed_name)
-		var rest_mid := _mid_y(hud.feed_text)
-		if absf(name_mid - rest_mid) > 1.0:
-			return "name %s is not aligned with the message" % name
+		if _right(hud.feed_name) > hud.feed_row.size.x + 0.5 or _left(hud.feed_name) < -0.5:
+			return "name %s is clipped by the feed" % name
 		return ""
-
-	func _gap(hud: Node) -> float:
-		return hud.feed_text.position.x + _left(hud.feed_text) - _right(hud.feed_name)
 
 	func _left(node: Control) -> float:
 		var left := node.size.x

@@ -2392,7 +2392,7 @@ func _build_event_test_controls() -> void:
 		column.add_child(button)
 	var daily6 := Button.new()
 	daily6.name = "Layout6DailyButton"
-	daily6.text = "LAYOUT 6 DAILY TEST"
+	daily6.text = "LAYOUT 7 DAILY TEST"
 	daily6.focus_mode = Control.FOCUS_NONE
 	daily6.custom_minimum_size = Vector2(220, 36)
 	daily6.pressed.connect(_open_layout6_daily_test)
@@ -2472,7 +2472,7 @@ func _open_layout6_daily_test() -> void:
 	EventLab.disarm()
 	if not GameSession.begin_diagnostic_daily():
 		return
-	print("[daily] diagnostic layout 6 test seed=%d id=%s" % [
+	print("[daily] diagnostic layout 7 test seed=%d id=%s" % [
 		GameSession.course_seed,
 		GameSession.current_challenge_id(),
 	])

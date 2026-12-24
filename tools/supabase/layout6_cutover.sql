@@ -1,14 +1,20 @@
--- Prepare Daily layout 6. NOT APPLIED. Do not run approve_events_cutover.sql
--- with this file. Today's published challenge stays daily:YYYY-MM-DD:cv1:pv1:lv5.
+-- Prepare the Daily move from layout 5 to layout 7. NOT APPLIED.
+-- Do not run approve_events_cutover.sql with this file.
+-- Today's published challenge stays daily:YYYY-MM-DD:cv1:pv1:lv5.
 --
--- This file adds a null events cutover date, teaches the publisher to emit
--- :lv6 only on and after that date, and rejects a claim whose layout does not
--- match the published challenge before any Daily attempt is inserted.
--- Course version 1, physics version 1, the pipe seed, the three-attempt limit,
--- and existing rows stay as they are.
+-- Layout 6 is not published. The publisher emits :lv5 until the approved
+-- Eastern date, then :lv7. A challenge row that is already published keeps
+-- its id, seed, and attempts.
+-- Build 33 accepts :lv5. It does not accept :lv7. Build 34 claims the layout
+-- written in the published id. A mismatched claim returns client_incompatible
+-- before any attempt row is inserted.
+-- Layout 7 uses the wider pipe openings, ghost course version 26, and layout
+-- version 7. Course version 1, physics version 1, the pipe seed, and the
+-- three-attempt limit stay as they are.
+-- Apply event_ghost_runs.sql before any :lv7 challenge is published.
 --
 -- Safe to rerun. Rollback is layout6_cutover_rollback.sql, and only while no
--- layout 6 challenge has been published.
+-- layout 7 challenge has been published.
 
 begin;
 
@@ -20,7 +26,7 @@ alter table public.reefrun_release_config
 
 alter table public.reefrun_release_config
 	add constraint reefrun_release_config_versions check (
-		layout_version in (5, 6) and course_version = 1 and physics_version = 1
+		layout_version in (5, 7) and course_version = 1 and physics_version = 1
 	);
 
 create or replace function public.reefrun_events_cutover_active(p_day date)
@@ -48,7 +54,7 @@ set search_path = ''
 as $fn$
 	select 'daily:' || pg_catalog.to_char(p_day, 'YYYY-MM-DD') || ':cv1:pv1'
 		|| case
-			when public.reefrun_events_cutover_active(p_day) then ':lv6'
+			when public.reefrun_events_cutover_active(p_day) then ':lv7'
 			when public.reefrun_layout_cutover_active(p_day) then ':lv5'
 			else ''
 		end;
@@ -61,6 +67,7 @@ immutable
 set search_path = ''
 as $fn$
 	select case
+		when p_challenge_id like '%:lv7' then 7
 		when p_challenge_id like '%:lv6' then 6
 		when p_challenge_id like '%:lv5' then 5
 		else 0
@@ -89,7 +96,7 @@ begin
 	end if;
 	update public.reefrun_release_config
 	set events_cutover_date = p_date,
-		layout_version = 6,
+		layout_version = 7,
 		approved_at = pg_catalog.now()
 	where id = 1;
 	if not found then
@@ -138,8 +145,9 @@ begin
 	order by
 		case
 			when c.challenge_id = v_id then 0
-			when c.challenge_id like '%:lv6' then 1
-			when c.challenge_id like '%:lv5' then 2
+			when c.challenge_id like '%:lv7' then 1
+			when c.challenge_id like '%:lv6' then 2
+			when c.challenge_id like '%:lv5' then 3
 			else 3
 		end,
 		c.challenge_id
@@ -231,7 +239,7 @@ begin
 	-- The claim must name the layout written in today's published id.
 	-- A mismatch returns before any attempt row is inserted.
 	v_published := public.reefrun_published_layout(v_challenge_id);
-	if v_published in (5, 6) then
+	if v_published in (5, 6, 7) then
 		if p_layout_version is distinct from v_published then
 			v_compatible := false;
 			v_reason := 'client_incompatible';
@@ -416,7 +424,7 @@ begin
 	into v_challenge_id
 	from public.reefrun_publish_today() as p
 	limit 1;
-	if v_challenge_id like '%:lv5' or v_challenge_id like '%:lv6' then
+	if v_challenge_id like '%:lv5' or v_challenge_id like '%:lv6' or v_challenge_id like '%:lv7' then
 		return query
 		select
 			null::uuid,

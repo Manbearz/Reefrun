@@ -1,9 +1,10 @@
 -- Real-player ghosts for the four-event course. NOT APPLIED. Review first.
 --
 -- Why: submit_ghost_run accepts only course_version 1 with layout 0 or 5, and
--- ghost_runs has nowhere to store the hold input Coral Caverns needs. Since
--- Daily moved to the four-event course (layout 6), no recording can be
--- uploaded or replayed, so every competitor is a simulated fish.
+-- ghost_runs has nowhere to store the hold input Coral Caverns needs.
+-- Layout 6 recordings use course version 25. Layout 7 recordings use the wider
+-- pipe openings, course version 26, and a :lv7 challenge id.
+-- Do not apply this file to production from this workspace.
 --
 -- Additive and safe to rerun. One new column, one new index, two new functions.
 -- submit_ghost_run, get_ghost_runs and existing rows are not touched, so builds
@@ -52,7 +53,7 @@ begin
 		return bad;
 	end if;
 	if p_challenge_id is null
-		or p_challenge_id !~ '^daily:[0-9]{4}-[0-9]{2}-[0-9]{2}:cv1:pv1(:lv5|:lv6)?$' then
+		or p_challenge_id !~ '^daily:[0-9]{4}-[0-9]{2}-[0-9]{2}:cv1:pv1(:lv6|:lv7)$' then
 		return bad;
 	end if;
 	v_date := pg_catalog.split_part(p_challenge_id, ':', 2);
@@ -61,9 +62,14 @@ begin
 	end if;
 	-- The event course version moves as event physics changes. get_event_ghost_runs
 	-- matches it exactly, so a newer version never reaches an older build.
-	if p_course_version is null or p_course_version < 24 or p_course_version > 1000
-		or p_physics_version is distinct from 1
-		or p_layout_version is distinct from 6 then
+	-- Layout 6 stays on course version 25. Layout 7 is the wide-pipe course
+	-- and stays on course version 26. Layout 5 recordings keep using
+	-- submit_ghost_run and get_ghost_runs.
+	if p_physics_version is distinct from 1
+		or not (
+			(p_challenge_id like '%:lv6' and p_layout_version is not distinct from 6 and p_course_version is not distinct from 25)
+			or (p_challenge_id like '%:lv7' and p_layout_version is not distinct from 7 and p_course_version is not distinct from 26)
+		) then
 		return bad;
 	end if;
 	if p_fish_id is null or p_fish_id < 0 or p_fish_id > 69
@@ -189,7 +195,15 @@ as $fn$
 		and g.course_seed = p_course_seed
 		and g.course_version = p_course_version
 		and g.physics_version = p_physics_version
-		and g.layout_version = 6
+		and g.layout_version = case
+			when p_challenge_id like '%:lv7' then 7
+			when p_challenge_id like '%:lv6' then 6
+			else -1
+		end
+		and (
+			(p_challenge_id like '%:lv7' and p_course_version = 26)
+			or (p_challenge_id like '%:lv6' and p_course_version = 25)
+		)
 		and g.player_id is distinct from auth.uid()
 		and exists (select 1 from auth.users as u where u.id = auth.uid())
 	order by g.created_at desc

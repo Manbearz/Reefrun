@@ -524,8 +524,10 @@ func _test_unlimited_submission(backend) -> void:
 	_check(
 		"weekly_submission_request",
 		quiet
-		and _keys_exact(last, ["p_score", "p_display_name"])
+		and _keys_exact(last, ["p_score", "p_display_name", "p_layout_version", "p_course_version"])
 		and int(last.get("json", {}).get("p_score", 0)) == 55
+		and int(last.get("json", {}).get("p_layout_version", 0)) == 7
+		and int(last.get("json", {}).get("p_course_version", 0)) == 26
 		and str(last.get("json", {}).get("p_display_name", "")) == "EEL"
 		and str(last.get("uid", "")) == PLAYER_A
 		and str(mock.period_key_of(PLAYER_A, "weekly")) == week_key
@@ -562,8 +564,10 @@ func _test_unlimited_submission(backend) -> void:
 	var named := _request("/submit_leaderboard_score")
 	_check(
 		"unlimited_submit_sends_the_run_id",
-		_keys_exact(named, ["p_score", "p_display_name", "p_run_id"])
+		_keys_exact(named, ["p_score", "p_display_name", "p_run_id", "p_layout_version", "p_course_version"])
 		and str(named.get("json", {}).get("p_run_id", "")) == "run-12345678"
+		and int(named.get("json", {}).get("p_layout_version", 0)) == 7
+		and int(named.get("json", {}).get("p_course_version", 0)) == 26
 		and int(named.get("json", {}).get("p_score", 0)) == 70,
 		str(named.get("json", {}))
 	)

@@ -309,7 +309,7 @@ func _shared_dives() -> bool:
 			and daily_events.fired_log.size() == 4
 			and _log_has(daily_events.fired_log, "dive:")
 			and int(daily_events.rotation_layout) == EventRotation.LAYOUT_EVENTS
-			and int(unlimited_events.rotation_layout) == EventRotation.LAYOUT_EVENTS
+			and int(unlimited_events.rotation_layout) == GhostRun.LAYOUT_WIDE
 		)
 	var field: Node = daily.get("_dive_field")
 	if armed and field != null:

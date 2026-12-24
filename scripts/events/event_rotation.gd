@@ -53,7 +53,9 @@ static func order(seed: int, count: int, layout: int = LAYOUT_EVENTS) -> PackedS
 static func kind_at(seed: int, index: int, layout: int = LAYOUT_EVENTS) -> String:
 	if layout < LAYOUT_EVENTS:
 		return "harpoon" if index % 2 == 0 else "dive"
-	var rng := CourseStreams.rng(seed, layout, CourseStreams.SCHEDULE)
+	# Layout 7 keeps the layout 6 event order. The layout number changes the
+	# Daily identity and the pipe openings, not the four-event shuffle.
+	var rng := CourseStreams.rng(seed, LAYOUT_EVENTS, CourseStreams.SCHEDULE)
 	var previous := ""
 	var cursor := 0
 	var bag: PackedStringArray = PackedStringArray()

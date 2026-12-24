@@ -52,7 +52,8 @@ static func fingerprint(course_seed: int, layout_version: int) -> String:
 	parts.append("L%d" % layout_version)
 	for kind in EventRotation.order(course_seed, 8, layout_version):
 		parts.append(kind)
-	var built: Dictionary = CourseBuilder.generate(course_seed)
+	var placement := CourseBuilder.PLACEMENT_WIDE if layout_version >= GhostRun.LAYOUT_WIDE else CourseBuilder.PLACEMENT_LEGACY
+	var built: Dictionary = CourseBuilder.generate(course_seed, RR.PIPE_COUNT, 0, placement)
 	var specs: Array = built.get("layout", [])
 	for i in mini(12, specs.size()):
 		var spec: Dictionary = specs[i]

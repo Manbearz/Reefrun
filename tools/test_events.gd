@@ -615,9 +615,19 @@ func _check_ship_glide() -> void:
 	nearer_exit.layout_version = GhostRun.LAYOUT_EVENTS
 	nearer_exit.course_seed = 64
 	nearer_exit.physics_version = RR.PHYSICS_VERSION
+	var previous_openings := GhostRun.new()
+	previous_openings.version = GhostRun.VERSION_HOLDS
+	previous_openings.course_version = 25
+	previous_openings.layout_version = GhostRun.LAYOUT_EVENTS
+	previous_openings.course_seed = 64
+	previous_openings.physics_version = RR.PHYSICS_VERSION
 	_check(
 		"previous_coral_course_rejected",
 		GhostRun.COURSE_VERSION_EVENTS == 25
+		and GhostRun.COURSE_VERSION_WIDE == 26
+		and previous_openings.is_compatible()
+		and previous_openings.matches_course(64, GhostRun.COURSE_VERSION_EVENTS, GhostRun.LAYOUT_EVENTS, RR.PHYSICS_VERSION)
+		and not previous_openings.matches_course(64, GhostRun.COURSE_VERSION_WIDE, GhostRun.LAYOUT_WIDE, RR.PHYSICS_VERSION)
 		and not previous_dive.is_compatible()
 		and not previous_dive.matches_course(64, GhostRun.COURSE_VERSION_EVENTS, GhostRun.LAYOUT_EVENTS, RR.PHYSICS_VERSION)
 		and not previous_lanes.is_compatible()

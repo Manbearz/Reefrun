@@ -10,7 +10,12 @@ static func make(course_seed: int, slot: int, layout: Array, challenge_id: Strin
 	rng.seed = int(course_seed) * 10007 + slot * 131 + 17
 	var run = GhostRunScript.new()
 	run.physics_version = RR.PHYSICS_VERSION
-	run.course_version = GhostRunScript.COURSE_VERSION_EVENTS if layout_version >= GhostRunScript.LAYOUT_EVENTS else RR.COURSE_VERSION
+	if layout_version >= GhostRunScript.LAYOUT_WIDE:
+		run.course_version = GhostRunScript.COURSE_VERSION_WIDE
+	elif layout_version >= GhostRunScript.LAYOUT_EVENTS:
+		run.course_version = GhostRunScript.COURSE_VERSION_EVENTS
+	else:
+		run.course_version = RR.COURSE_VERSION
 	run.layout_version = layout_version if layout_version >= GhostRunScript.LAYOUT_EVENTS else 0
 	run.version = GhostRunScript.VERSION_HOLDS if layout_version >= GhostRunScript.LAYOUT_EVENTS else GhostRunScript.VERSION
 	run.course_seed = course_seed
@@ -90,7 +95,12 @@ static func _want_flap(y: float, v: float, target: float) -> bool:
 	if not falling:
 		return false
 	# Floor save: schedule a hop before gravity carries us out.
-	if y > RR.PLAY_BOTTOM - 72.0:
+	# Wide openings can sit below the original ground line, still above the
+	# shared seabed. Legacy targets stay on the original floor save.
+	var floor_y := RR.PLAY_BOTTOM - 72.0
+	if target > RR.PLAY_BOTTOM - 90.0:
+		floor_y = CourseBuilder.shared_ground_top() - 72.0
+	if y > floor_y:
 		return true
 	# Only hop once we have fallen back to/through the gap. No velocity-only override.
 	return y >= target + 8.0

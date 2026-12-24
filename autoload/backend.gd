@@ -1069,10 +1069,15 @@ func _prefetch_challenge_ghosts() -> void:
 	var cid := str(_challenge.get("challenge_id", ""))
 	var published := DailyChallengeScript.published_layout_version(_challenge)
 	var events := published >= DailyChallengeScript.EVENTS_LAYOUT_VERSION
+	var ghost_course := RR.COURSE_VERSION
+	if published >= DailyChallengeScript.WIDE_LAYOUT_VERSION:
+		ghost_course = GhostRun.COURSE_VERSION_WIDE
+	elif events:
+		ghost_course = GhostRun.COURSE_VERSION_EVENTS
 	var body := {
 		"p_challenge_id": cid,
 		"p_course_seed": int(_challenge.get("course_seed", 0)),
-		"p_course_version": GhostRun.COURSE_VERSION_EVENTS if events else RR.COURSE_VERSION,
+		"p_course_version": ghost_course,
 		"p_physics_version": RR.PHYSICS_VERSION,
 	}
 	var result: Dictionary
@@ -1101,7 +1106,7 @@ func _prefetch_challenge_ghosts() -> void:
 	if result.ok and result.data is Array:
 		var usable := 0
 		var reader = SupabaseGhostScript.new()
-		var world_course := GhostRun.COURSE_VERSION_EVENTS if events else RR.COURSE_VERSION
+		var world_course := ghost_course
 		var world_layout := published if events else 0
 		for row in result.data:
 			var run = reader._from_row(row)
@@ -1122,7 +1127,9 @@ func _build_roster() -> void:
 		return
 	var seed := int(_challenge.get("course_seed", 0))
 	var challenge_id := str(_challenge.get("challenge_id", ""))
-	var built: Dictionary = CourseBuilderScript.generate(seed)
+	var roster_layout := DailyChallengeScript.published_layout_version(_challenge)
+	var placement := CourseBuilderScript.PLACEMENT_WIDE if roster_layout >= DailyChallengeScript.WIDE_LAYOUT_VERSION else CourseBuilderScript.PLACEMENT_LEGACY
+	var built: Dictionary = CourseBuilderScript.generate(seed, RR.PIPE_COUNT, 0, placement)
 	var layout: Array = built["layout"]
 	var lanes: PackedInt32Array = built["harpoon_lanes"]
 	_log_daily_stage("layout", {
@@ -1140,7 +1147,7 @@ func _build_roster() -> void:
 			_log_daily_stage("roster", {"count": picked.size(), "error": "cancelled"})
 			return
 		var published := DailyChallengeScript.published_layout_version(_challenge)
-		var fill_layout := DailyChallengeScript.EVENTS_LAYOUT_VERSION if published >= DailyChallengeScript.EVENTS_LAYOUT_VERSION else 0
+		var fill_layout := published if published >= DailyChallengeScript.EVENTS_LAYOUT_VERSION else 0
 		picked.append(FallbackScript.make(seed, slot, layout, challenge_id, fill_layout))
 		slot += 1
 		made += 1
@@ -1310,7 +1317,7 @@ func ghost_upload_request(replay) -> Dictionary:
 	if events:
 		# Event replays are read back with the ticks as recorded, not the old
 		# numbering, and need the cave holds.
-		body["p_layout_version"] = DailyChallengeScript.EVENTS_LAYOUT_VERSION
+		body["p_layout_version"] = int(replay.layout_version)
 		body["p_flap_ticks"] = _ticks_array(replay.flap_ticks)
 		body["p_hold_spans"] = _ticks_array(replay.hold_spans)
 	return {"rpc": "submit_event_ghost_run" if events else "submit_ghost_run", "body": body, "events": events}
@@ -1547,6 +1554,8 @@ func submit_unlimited_score(score: int, display_name: String, run_id: String = "
 	var payload := {
 		"p_score": score,
 		"p_display_name": clean_name,
+		"p_layout_version": GhostRun.LAYOUT_WIDE,
+		"p_course_version": GhostRun.COURSE_VERSION_WIDE,
 	}
 	var clean_run := run_id.strip_edges()
 	if clean_run != "":
@@ -1561,9 +1570,12 @@ func submit_unlimited_score(score: int, display_name: String, run_id: String = "
 	_log_rpc("submit_leaderboard_score", result)
 	if not bool(result.get("ok", false)):
 		var detail := JSON.stringify(result).to_lower()
-		if detail.find("score out of range") >= 0 or detail.find("score exceeds recorded run") >= 0:
+		if detail.find("score out of range") >= 0 or detail.find("score exceeds recorded run") >= 0 or detail.find("client_incompatible") >= 0:
 			if GameSession.has_method("mark_pending_unlimited_terminal"):
 				GameSession.mark_pending_unlimited_terminal()
+		# course pending stays queued only while this score's weekly and
+		# monthly boards are still the ones it was earned on. A later period
+		# or an incompatible client does not keep retrying.
 		return
 	if GameSession.has_method("clear_pending_unlimited_if"):
 		GameSession.clear_pending_unlimited_if(score)
@@ -1745,6 +1757,8 @@ func _retry_pending_unlimited() -> void:
 	if not GameSession.has_method("has_pending_unlimited") or not GameSession.has_pending_unlimited():
 		return
 	if not is_configured() or not has_session():
+		return
+	if GameSession.has_method("pending_unlimited_period_open") and not GameSession.pending_unlimited_period_open():
 		return
 	var score := int(GameSession.pending_unlimited_score)
 	var run_id := str(GameSession.get("pending_unlimited_run_id")).strip_edges()

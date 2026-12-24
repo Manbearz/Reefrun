@@ -15,9 +15,13 @@ const DiveCourseScript := preload("res://scripts/deep_dive/dive_course.gd")
 # An unversioned id is still readable so an old saved challenge can be named,
 # but a claim uses only the layout written in the published id.
 const ACCEPTS_UNVERSIONED_DAILY_ID := true
-# Layout 6 is the four-event Daily course. The client plays and claims it only
-# when the published challenge id ends in :lv6.
+# Layout 6 is the four-event Daily course build 33 already plays, with the
+# original pipe openings. The client plays and claims it only when the
+# published challenge id ends in :lv6.
 const EVENTS_LAYOUT_VERSION := 6
+# Layout 7 is the same four-event schedule with the wider pipe openings.
+# Build 33 does not accept :lv7, so the two builds cannot share that board.
+const WIDE_LAYOUT_VERSION := 7
 
 static func challenge_id(utc_date: String, course_version: int, physics_version: int) -> String:
 	return "daily:%s:cv%d:pv%d" % [utc_date, course_version, physics_version]
@@ -35,19 +39,21 @@ static func current_layout_version() -> int:
 # not the client's dive-course constant.
 static func published_layout_version(challenge: Dictionary) -> int:
 	var cid := str(challenge.get("challenge_id", ""))
+	if cid.ends_with(":lv7"):
+		return WIDE_LAYOUT_VERSION
 	if cid.ends_with(":lv6"):
 		return EVENTS_LAYOUT_VERSION
 	if cid.ends_with(":lv5"):
 		return current_layout_version()
 	var marked := int(challenge.get("dive_layout_version", challenge.get("layout_version", 0)))
-	if marked == EVENTS_LAYOUT_VERSION or marked == current_layout_version():
+	if marked == WIDE_LAYOUT_VERSION or marked == EVENTS_LAYOUT_VERSION or marked == current_layout_version():
 		return marked
 	return 0
 
 
 static func claim_layout_version(challenge: Dictionary) -> int:
 	var layout := published_layout_version(challenge)
-	if layout == EVENTS_LAYOUT_VERSION or layout == current_layout_version():
+	if layout == WIDE_LAYOUT_VERSION or layout == EVENTS_LAYOUT_VERSION or layout == current_layout_version():
 		return layout
 	return 0
 
@@ -126,12 +132,15 @@ static func from_server(data: Variant) -> Dictionary:
 	var current_id := challenge_id(date, course_version, physics_version)
 	var layout_id := layout_challenge_id(date, course_version, physics_version, current_layout_version())
 	var events_id := layout_challenge_id(date, course_version, physics_version, EVENTS_LAYOUT_VERSION)
+	var wide_id := layout_challenge_id(date, course_version, physics_version, WIDE_LAYOUT_VERSION)
 	if cid == current_id and ACCEPTS_UNVERSIONED_DAILY_ID:
 		layout_version = 0
 	elif cid == layout_id:
 		layout_version = current_layout_version()
 	elif cid == events_id:
 		layout_version = EVENTS_LAYOUT_VERSION
+	elif cid == wide_id:
+		layout_version = WIDE_LAYOUT_VERSION
 	else:
 		return {}
 	if seed != derive_seed(date, course_version):
@@ -317,7 +326,8 @@ static func ghost_compatible(run, challenge: Dictionary) -> bool:
 		return false
 	var course_ok := int(run.course_version) == int(challenge.get("course_version", -1))
 	if layout >= EVENTS_LAYOUT_VERSION:
-		course_ok = int(run.course_version) == GhostRun.COURSE_VERSION_EVENTS and int(run.layout_version) == layout
+		var expect_course := GhostRun.COURSE_VERSION_WIDE if layout >= WIDE_LAYOUT_VERSION else GhostRun.COURSE_VERSION_EVENTS
+		course_ok = int(run.course_version) == expect_course and int(run.layout_version) == layout
 	return (
 		str(run.challenge_id) == str(challenge.get("challenge_id", ""))
 		and int(run.course_seed) == int(challenge.get("course_seed", 0))

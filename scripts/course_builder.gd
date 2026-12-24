@@ -6,34 +6,119 @@ extends RefCounted
 # stay put; only the next chunk uses this seed.
 const CHUNK_PIPES := 40
 const LOOKAHEAD := 16
+# Published Daily layout 5 keeps the original opening band so a live course
+# does not change under an already published challenge id.
+const PLACEMENT_LEGACY := 0
+# Unlimited and layout 7 use openings across the shared visible water.
+# Layout 5 and layout 6 keep the original openings so build 33 and build 34
+# play the same pipes under those Daily identities.
+const PLACEMENT_WIDE := 1
+const WIDE_EDGE := 4.0
+const WIDE_CLEAR := 4.0
+const REACH_MARGIN := 28.0
+# pipe_sand.png is 207px wide. The hit column is PIPE_HIT_WIDTH of the scaled sprite.
+const PIPE_TEX_W := 207.0
+# ground.png is 178px tall and the reef draws it at 0.78, bled 18px past the bottom.
+const GROUND_TEX_H := 178.0
+const GROUND_SCALE := 0.78
 
 
-static func generate(seed: int, pipe_count: int = RR.PIPE_COUNT, start_index: int = 0) -> Dictionary:
+static func shared_ground_top() -> float:
+	return RR.VIEW_H - GROUND_TEX_H * GROUND_SCALE + RR.GROUND_BLEED
+
+
+static func wide_center_limits(gap: float) -> Vector2:
+	var half := gap * 0.5
+	return Vector2(RR.PLAY_TOP + WIDE_EDGE + half, shared_ground_top() - WIDE_EDGE - half)
+
+
+static func generate(seed: int, pipe_count: int = RR.PIPE_COUNT, start_index: int = 0, placement: int = PLACEMENT_LEGACY, previous_gap_y: float = -1.0, previous_gap_h: float = -1.0) -> Dictionary:
 	var course_rng := RandomNumberGenerator.new()
 	course_rng.seed = seed
 	var layout: Array[Dictionary] = []
 	var x := RR.PIPE_SPEED * RR.FIRST_PIPE
+	var prev_y := previous_gap_y
+	var prev_h := previous_gap_h
+	var window := reach_seconds()
+	var rise := max_rise(window) - REACH_MARGIN
+	var drop := max_drop(window) - REACH_MARGIN
 	for i in pipe_count:
 		var n := start_index + i
 		var gap := RR.GAP - minf(float(n / 18), 18.0)
 		var slot := course_rng.randi_range(0, 4)
 		var half := gap * 0.5
-		var pad := RR.FISH_HIT + 8.0
-		var top := RR.PLAY_TOP + half + pad
-		var bottom := RR.PLAY_BOTTOM - half - pad
-		var gap_y := lerpf(top, bottom, float(slot) / 4.0)
+		var gap_y := 0.0
+		if placement == PLACEMENT_WIDE:
+			var limits := wide_center_limits(gap)
+			gap_y = lerpf(limits.x, limits.y, float(slot) / 4.0)
+			gap_y = reachable_gap(gap_y, gap, prev_y, prev_h, rise, drop, limits)
+		else:
+			var pad := RR.FISH_HIT + 8.0
+			var top := RR.PLAY_TOP + half + pad
+			var bottom := RR.PLAY_BOTTOM - half - pad
+			gap_y = lerpf(top, bottom, float(slot) / 4.0)
 		layout.append({
 			"x": x,
 			"gap_y": gap_y,
 			"gap_h": gap,
 			"style": RR.PIPE_IDS[course_rng.randi() % RR.PIPE_IDS.size()],
 		})
+		prev_y = gap_y
+		prev_h = gap
 		x += RR.PIPE_SPEED * RR.PIPE_INTERVAL
 	var lanes := _harpoon_lanes(course_rng, maxi(1, pipe_count / RR.HARPOON_EVERY) + 2)
 	return {
 		"layout": layout,
 		"harpoon_lanes": lanes,
 	}
+
+
+# Keep a wide opening inside the band the fish can still enter from the
+# previous opening. The slot draw stays one RNG step, so harpoon lanes and
+# pipe styles match the legacy stream for the same seed.
+static func reachable_gap(want: float, gap_h: float, prev_y: float, prev_h: float, rise: float, drop: float, limits: Vector2) -> float:
+	if prev_y < 0.0 or prev_h <= 0.0:
+		return clampf(want, limits.x, limits.y)
+	var prev_safe_bottom := prev_y + prev_h * 0.5 - RR.FISH_HIT - WIDE_CLEAR
+	var prev_safe_top := prev_y - prev_h * 0.5 + RR.FISH_HIT + WIDE_CLEAR
+	var next_safe_bottom := want + gap_h * 0.5 - RR.FISH_HIT - WIDE_CLEAR
+	var next_safe_top := want - gap_h * 0.5 + RR.FISH_HIT + WIDE_CLEAR
+	if prev_safe_bottom - next_safe_bottom > rise:
+		want += (prev_safe_bottom - next_safe_bottom) - rise
+	next_safe_top = want - gap_h * 0.5 + RR.FISH_HIT + WIDE_CLEAR
+	if next_safe_top - prev_safe_top > drop:
+		want -= (next_safe_top - prev_safe_top) - drop
+	return clampf(want, limits.x, limits.y)
+
+
+# Time between leaving one pipe and entering the next, after both hit columns
+# and the fish radius. A transition has to fit in this window, not the full
+# 1.5 second pipe interval.
+static func reach_seconds() -> float:
+	var half_hit := PIPE_TEX_W * RR.PIPE_SCALE * RR.PIPE_HIT_WIDTH * 0.5
+	var blocked := 2.0 * (half_hit + RR.FISH_HIT) / RR.PIPE_SPEED
+	return maxf(0.4, RR.PIPE_INTERVAL - blocked)
+
+
+static func max_rise(seconds: float) -> float:
+	var y := 0.0
+	var v := 0.0
+	var ticks := int(round(seconds * 60.0))
+	for _t in ticks:
+		v = -RR.FLAP
+		v = minf(v + RR.GRAVITY / 60.0, RR.TERMINAL)
+		y += v / 60.0
+	return -y
+
+
+static func max_drop(seconds: float) -> float:
+	var y := 0.0
+	var v := 0.0
+	var ticks := int(round(seconds * 60.0))
+	for _t in ticks:
+		v = minf(v + RR.GRAVITY / 60.0, RR.TERMINAL)
+		y += v / 60.0
+	return y
 
 
 static func validate_determinism(seed: int, pipe_count: int = 100) -> bool:
@@ -87,8 +172,8 @@ static func extension_seed(course_seed: int, layout_size: int) -> int:
 	return course_seed + layout_size * 13 + 3
 
 
-static func continuation(course_seed: int, layout_size: int) -> Dictionary:
-	return generate(extension_seed(course_seed, layout_size), CHUNK_PIPES, layout_size)
+static func continuation(course_seed: int, layout_size: int, placement: int = PLACEMENT_LEGACY, previous_gap_y: float = -1.0, previous_gap_h: float = -1.0) -> Dictionary:
+	return generate(extension_seed(course_seed, layout_size), CHUNK_PIPES, layout_size, placement, previous_gap_y, previous_gap_h)
 
 
 # Rebased copies. The caller appends them so a typed layout array is not copied.
@@ -112,8 +197,8 @@ static func placed_specs(layout: Array, extra: Array) -> Array:
 # each Deep Dive's environment and obstacles. Times are distance / speed, so
 # the render frame rate does not appear in them. A dive still waits for a
 # clear corridor; that wait uses the same rule in both modes.
-static func course_events(seed: int, pipe_count: int = RR.PIPE_COUNT) -> Array:
-	var built := generate(seed, pipe_count)
+static func course_events(seed: int, pipe_count: int = RR.PIPE_COUNT, placement: int = PLACEMENT_LEGACY) -> Array:
+	var built := generate(seed, pipe_count, 0, placement)
 	var layout: Array = built["layout"]
 	var lanes: PackedInt32Array = built["harpoon_lanes"]
 	var events: Array = []

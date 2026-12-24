@@ -151,7 +151,8 @@ func _swim(session: Node, mode: String) -> void:
 	else:
 		session.course_seed = seed
 	var game = await _boot()
-	_check("%s_uses_event_cycle" % mode, game._events != null and int(game._events.rotation_layout) == EventRotation.LAYOUT_EVENTS)
+	var expect_layout := EventRotation.LAYOUT_EVENTS if mode == "daily" else GhostRun.LAYOUT_WIDE
+	_check("%s_uses_event_cycle" % mode, game._events != null and int(game._events.rotation_layout) == expect_layout, str(game._events.rotation_layout if game._events else "none"))
 	_check("%s_lobby_preview_allowed" % mode, game._mission_allowed())
 	game.set_physics_process(false)
 	game.set_process(false)
@@ -279,7 +280,7 @@ func _swim(session: Node, mode: String) -> void:
 	])
 	_check("%s_completed_eight" % mode, completed >= EVENTS and game.player.alive, "events=%d state=%s" % [completed, game._events.state if game._events else "none"])
 	_check("%s_fifteen_pipes_between" % mode, gap_ok, str(gaps))
-	_check("%s_bag_order" % mode, bag_ok and order.slice(0, mini(8, order.size())) == EventRotation.order(seed, mini(8, order.size()), EventRotation.LAYOUT_EVENTS), str(order))
+	_check("%s_bag_order" % mode, bag_ok and order.slice(0, mini(8, order.size())) == EventRotation.order(seed, mini(8, order.size()), expect_layout), str(order))
 	_check("%s_spawn_stopped_in_events" % mode, not spawn_during_event)
 	_check("%s_no_stale_pipe_visual" % mode, stale == 0 and held_pipe == 0, "stale=%d held=%d" % [stale, held_pipe])
 	_check("%s_scroll_resumed" % mode, resumed_scroll)

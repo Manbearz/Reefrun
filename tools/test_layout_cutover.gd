@@ -49,6 +49,9 @@ func _check_parse_and_claim() -> void:
 	_check("layout5_claim_is_not_layout6", DailyChallengeScript.claim_layout_version(five) != DailyChallengeScript.claim_layout_version(six))
 	_check("unknown_layout_cannot_claim", DailyChallengeScript.claim_layout_version({"challenge_id": "daily:2026-12-23:cv1:pv1"}) == 0)
 	_check("dive_course_constant_stays_5", DailyChallengeScript.current_layout_version() == 5)
+	var seven: Dictionary = DailyChallengeScript.from_server([_row("2026-12-25", 7)])
+	_check("layout7_parses", int(seven.get("dive_layout_version", 0)) == 7 and DailyChallengeScript.claim_layout_version(seven) == 7, str(seven))
+	_check("layout6_claim_is_not_layout7", DailyChallengeScript.claim_layout_version(six) != DailyChallengeScript.claim_layout_version(seven))
 
 
 func _check_midnight() -> void:
@@ -81,7 +84,17 @@ func _check_daily_play() -> void:
 	var order := EventRotationScript.order(int(six["course_seed"]), 4, EventRotationScript.LAYOUT_EVENTS)
 	_check("layout6_order_is_deterministic", order == EventRotationScript.order(int(six["course_seed"]), 4, EventRotationScript.LAYOUT_EVENTS) and order.size() == 4, str(order))
 	_check_event_slots(layout6, order)
+	_check("layout6_keeps_build33_openings", _opening_matches(layout6, false), str(layout6.layout[1]["gap_y"] if layout6.layout.size() > 1 else "none"))
 	layout6.queue_free()
+	await process_frame
+	var seven := DailyChallengeScript.from_server([_row("2026-12-25", 7)])
+	session.commit_match_challenge(seven)
+	var layout7 = await _boot()
+	_check("layout7_daily_uses_event_cycle", layout7._events != null and int(layout7._events.rotation_layout) == DailyChallengeScript.WIDE_LAYOUT_VERSION, str(layout7._events.rotation_layout if layout7._events else "none"))
+	_check("layout7_claim_matches_played_board", DailyChallengeScript.claim_layout_version(seven) == 7 and int(layout7._events.rotation_layout) == DailyChallengeScript.WIDE_LAYOUT_VERSION)
+	_check("layout7_uses_wide_openings", _opening_matches(layout7, true), str(layout7.layout[1]["gap_y"] if layout7.layout.size() > 1 else "none"))
+	_check("layout7_keeps_layout6_event_order", EventRotationScript.order(int(seven["course_seed"]), 4, 7) == EventRotationScript.order(int(seven["course_seed"]), 4, 6))
+	layout7.queue_free()
 	await process_frame
 	session.match_mode = saved_mode
 	if not saved.is_empty():
@@ -122,6 +135,13 @@ func _check_event_slots(game, order: PackedStringArray) -> void:
 		passed += 15
 		_advance(game, passed)
 		_check("layout6_slot_%d" % (slot + 1), _kinds(game).size() == slot + 1 and _kinds(game)[slot] == order[slot], str(_kinds(game)))
+
+
+func _opening_matches(game, wide: bool) -> bool:
+	var CourseBuilderScript = load("res://scripts/course_builder.gd")
+	var placement: int = CourseBuilderScript.PLACEMENT_WIDE if wide else CourseBuilderScript.PLACEMENT_LEGACY
+	var expect: Array = CourseBuilderScript.generate(int(game._active_course_seed()), RR.PIPE_COUNT, 0, placement)["layout"]
+	return game.layout.size() == expect.size() and is_equal_approx(float(game.layout[1]["gap_y"]), float(expect[1]["gap_y"]))
 
 
 func _boot():

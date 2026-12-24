@@ -50,6 +50,11 @@ func _run() -> void:
 		guard += 1
 		sim_t += dt
 		_drive(game)
+		# The parked fish sits in the safe lane, and every harpoon coin is
+		# collectible from that lane center. Leave collection off until one
+		# coin has crossed the screen, then pay that coin once.
+		if game.player != null:
+			game.player.is_player = crossed
 		if not collected and crossed and coins != null and coins.live_count() > 0:
 			var grab: Sprite2D = coins._live[0]
 			if grab != null and grab.visible:
@@ -174,6 +179,7 @@ func _boot(seed: int):
 	game._in_lobby = false
 	game.player.alive = true
 	game.player.started = true
+	game.player.is_player = true
 	var died := Callable(game, "_on_player_died")
 	if game.player.died.is_connected(died):
 		game.player.died.disconnect(died)

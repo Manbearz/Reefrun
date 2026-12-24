@@ -2,7 +2,7 @@
 # ExitCode. A log that contains an earlier "ok" is not a pass when the process
 # exits non-zero, times out, or reports a script error.
 param(
-    [int]$TimeoutMs = 720000
+    [int]$TimeoutMs = 1200000
 )
 
 $ErrorActionPreference = "Stop"

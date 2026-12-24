@@ -421,8 +421,17 @@ func _sync_screen_layout() -> void:
 		pair.sync_screen()
 
 
+func _pipe_placement() -> int:
+	# A published layout 5 Daily keeps the openings that challenge was issued with.
+	if GameSession.match_mode == GameSession.MODE_DAILY:
+		var published := DailyChallenge.published_layout_version(GameSession.current_challenge())
+		if published < DailyChallenge.WIDE_LAYOUT_VERSION:
+			return CourseBuilderScript.PLACEMENT_LEGACY
+	return CourseBuilderScript.PLACEMENT_WIDE
+
+
 func _build_layout() -> void:
-	var built: Dictionary = CourseBuilderScript.generate(_active_course_seed())
+	var built: Dictionary = CourseBuilderScript.generate(_active_course_seed(), RR.PIPE_COUNT, 0, _pipe_placement())
 	layout.clear()
 	for spec in built["layout"]:
 		layout.append(spec)
@@ -478,7 +487,8 @@ func _attach_ghosts(runs: Array) -> void:
 		# that was not attached could never be eliminated and would stay
 		# "surviving" for the whole run, with no silver or gold crown.
 		if _events_on() and _events.rotation_layout >= EventRotation.LAYOUT_EVENTS:
-			if run == null or int(run.course_version) != GhostRunScript.COURSE_VERSION_EVENTS or int(run.layout_version) != EventRotation.LAYOUT_EVENTS:
+			var expect_course := GhostRunScript.COURSE_VERSION_WIDE if _events.rotation_layout >= GhostRunScript.LAYOUT_WIDE else GhostRunScript.COURSE_VERSION_EVENTS
+			if run == null or int(run.course_version) != expect_course or int(run.layout_version) != _events.rotation_layout:
 				run = _stand_in_ghost(i)
 				replaced_n += 1
 		field.append([run, i])
@@ -3609,7 +3619,14 @@ func _refill_harpoon_lanes() -> void:
 	var guard := 0
 	while _harpoon_lane_i >= _harpoon_lanes.size() and guard < 8:
 		guard += 1
-		var built: Dictionary = CourseBuilderScript.continuation(_active_course_seed(), _harpoon_lane_cursor)
+		var prev: Dictionary = layout[layout.size() - 1] if not layout.is_empty() else {}
+		var built: Dictionary = CourseBuilderScript.continuation(
+			_active_course_seed(),
+			_harpoon_lane_cursor,
+			_pipe_placement(),
+			float(prev.get("gap_y", -1.0)),
+			float(prev.get("gap_h", -1.0))
+		)
 		var lanes: PackedInt32Array = built.get("harpoon_lanes", PackedInt32Array())
 		if lanes.is_empty():
 			push_error("[course] harpoon refill failed seed=%d" % _active_course_seed())
@@ -3716,9 +3733,15 @@ func _save_ghost_run() -> void:
 	var daily := GameSession.match_mode == GameSession.MODE_DAILY
 	var challenge: Dictionary = GameSession.current_challenge() if daily else {}
 	var events_layout := _events_on() and _events.rotation_layout >= EventRotation.LAYOUT_EVENTS
+	var wide_layout := events_layout and _events.rotation_layout >= GhostRunScript.LAYOUT_WIDE
 	run.physics_version = int(challenge.get("physics_version", RR.PHYSICS_VERSION))
-	run.course_version = GhostRunScript.COURSE_VERSION_EVENTS if events_layout else int(challenge.get("course_version", RR.COURSE_VERSION))
-	run.layout_version = EventRotation.LAYOUT_EVENTS if events_layout else 0
+	if wide_layout:
+		run.course_version = GhostRunScript.COURSE_VERSION_WIDE
+	elif events_layout:
+		run.course_version = GhostRunScript.COURSE_VERSION_EVENTS
+	else:
+		run.course_version = int(challenge.get("course_version", RR.COURSE_VERSION))
+	run.layout_version = _events.rotation_layout if events_layout else 0
 	run.version = GhostRunScript.VERSION_HOLDS if events_layout else GhostRunScript.VERSION
 	run.hold_spans = _hold_spans if events_layout else PackedInt32Array()
 	run.course_seed = GameSession.course_seed
@@ -3983,7 +4006,8 @@ func _tick_special_fields(delta: float) -> void:
 				if ghost == null or not ghost.alive:
 					continue
 				var run = ghost.ghost_run
-				if run == null or int(run.course_version) != GhostRunScript.COURSE_VERSION_EVENTS:
+				var coral_course := GhostRunScript.COURSE_VERSION_WIDE if _events.rotation_layout >= GhostRunScript.LAYOUT_WIDE else GhostRunScript.COURSE_VERSION_EVENTS
+				if run == null or int(run.course_version) != coral_course:
 					ghost.visible = false
 					continue
 				if _coral_field.integrate(ghost, _ghost_coral_held(ghost, run), delta, true):
@@ -4287,7 +4311,9 @@ func course_preview_text() -> String:
 
 func _compatible_ghost_count(seed: int, layout: int) -> int:
 	var world_course := RR.COURSE_VERSION
-	if layout >= EventRotation.LAYOUT_EVENTS:
+	if layout >= GhostRunScript.LAYOUT_WIDE:
+		world_course = GhostRunScript.COURSE_VERSION_WIDE
+	elif layout >= EventRotation.LAYOUT_EVENTS:
 		world_course = GhostRunScript.COURSE_VERSION_EVENTS
 	var count := 0
 	for ghost in ghosts:
@@ -4323,8 +4349,10 @@ func _setup_deep_dive() -> void:
 	# uses the four-event cycle. The course seed keeps obstacles and coins the
 	# same for every player on that layout.
 	var daily_layout := _daily_events_layout()
-	if GameSession.match_mode != GameSession.MODE_DAILY or daily_layout >= EventRotation.LAYOUT_EVENTS:
-		_events.use_rotation(_active_course_seed(), EventRotation.LAYOUT_EVENTS)
+	if GameSession.match_mode != GameSession.MODE_DAILY:
+		_events.use_rotation(_active_course_seed(), GhostRunScript.LAYOUT_WIDE)
+	elif daily_layout >= EventRotation.LAYOUT_EVENTS:
+		_events.use_rotation(_active_course_seed(), daily_layout)
 	_shark_field = SharkFieldScript.new()
 	_shark_field.name = "SharkField"
 	add_child(_shark_field)
@@ -4358,7 +4386,14 @@ func _ensure_course_ahead() -> void:
 	if layout.size() - spawn_index > CourseBuilderScript.LOOKAHEAD:
 		return
 	var before := layout.size()
-	var built: Dictionary = CourseBuilderScript.continuation(_active_course_seed(), before)
+	var prev: Dictionary = layout[before - 1] if before > 0 and before <= layout.size() else {}
+	var built: Dictionary = CourseBuilderScript.continuation(
+		_active_course_seed(),
+		before,
+		_pipe_placement(),
+		float(prev.get("gap_y", -1.0)),
+		float(prev.get("gap_h", -1.0))
+	)
 	var placed: Array = CourseBuilderScript.placed_specs(layout, built.get("layout", []))
 	if placed.is_empty():
 		if not _course_extend_warned:

@@ -52,13 +52,19 @@ const VERSION := 2
 # Course version 25 stops spawning after each cycle's 15th pipe, so the event
 # starts once that pipe is passed. A version 24 recording flew two more pipes
 # before the event and would meet the next pipes at the wrong time.
+# Course version 25 is the layout 6 course build 33 records, including the
+# original pipe openings. Course version 26 opens normal pipes across the
+# shared visible water on Unlimited and layout 7. A version 25 recording
+# aimed at the old openings and must not play on layout 7.
 # Older event recordings are rejected.
 # Production reefs stay on course version 1.
 const VERSION_HOLDS := 3
 const PHYSICS_VERSION := 1
 const COURSE_VERSION := 1
 const COURSE_VERSION_EVENTS := 25
+const COURSE_VERSION_WIDE := 26
 const LAYOUT_EVENTS := 6
+const LAYOUT_WIDE := 7
 const SOURCE_REAL := "REAL_PLAYER"
 const SOURCE_FALLBACK := "FALLBACK"
 
@@ -98,6 +104,8 @@ func is_compatible() -> bool:
 		return version >= VERSION_LEGACY and version <= VERSION and hold_spans.is_empty()
 	if course_version == COURSE_VERSION_EVENTS and layout_version == LAYOUT_EVENTS and version == VERSION_HOLDS:
 		return _holds_ordered()
+	if course_version == COURSE_VERSION_WIDE and layout_version == LAYOUT_WIDE and version == VERSION_HOLDS:
+		return _holds_ordered()
 	return false
 
 
@@ -110,6 +118,13 @@ func matches_world(world_course: int, world_layout: int) -> bool:
 func matches_course(world_seed: int, world_course: int, world_layout: int, world_physics: int) -> bool:
 	if course_seed != world_seed or physics_version != world_physics:
 		return false
+	if world_layout >= LAYOUT_WIDE or world_course == COURSE_VERSION_WIDE:
+		return (
+			course_version == COURSE_VERSION_WIDE
+			and layout_version == world_layout
+			and version == VERSION_HOLDS
+			and _holds_ordered()
+		)
 	if world_layout >= LAYOUT_EVENTS or world_course == COURSE_VERSION_EVENTS:
 		return (
 			course_version == COURSE_VERSION_EVENTS
