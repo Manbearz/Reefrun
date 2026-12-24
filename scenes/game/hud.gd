@@ -165,6 +165,8 @@ func refresh(alive_count: int, score: int, started: bool, player_alive: bool) ->
 		score_text.set_value(str(score))
 	var metal := _crown_for(alive_count, started, player_alive)
 	crown.visible = metal != ""
+	if metal != "":
+		hide_crown_warm()
 	if metal != "" and metal != _crown_metal:
 		_crown_metal = metal
 		crown.texture = _crown_tex[metal]
@@ -177,18 +179,36 @@ func _preload_crowns() -> void:
 
 
 func _warm_crowns() -> void:
-	# Drawn once, off the playfield, so the first swap does not upload a texture.
+	# Draw every metal at the HUD crown's real size before the swim.
+	# Off-screen warmers can be culled, and the gold swap then lands on the
+	# Last Fish Standing frame.
 	for metal in ["bronze", "silver", "gold"]:
 		var warm := TextureRect.new()
 		warm.name = "CrownWarm%s" % metal.capitalize()
 		warm.texture = _crown_tex[metal]
 		warm.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		warm.stretch_mode = TextureRect.STRETCH_SCALE
+		warm.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		warm.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		warm.position = Vector2(-80, -80)
-		warm.size = Vector2(8, 8)
-		warm.modulate = Color(1, 1, 1, 0.04)
+		warm.position = crown.position
+		warm.size = crown.size
+		warm.modulate = Color(1, 1, 1, 0.03)
 		add_child(warm)
+		_track_top(warm)
+	call_deferred("_hide_crown_warm_after_draw")
+
+
+func _hide_crown_warm_after_draw() -> void:
+	# Two draws cover the first process, which can run before the screen updates.
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	hide_crown_warm()
+
+
+func hide_crown_warm() -> void:
+	for metal in ["bronze", "silver", "gold"]:
+		var warm := get_node_or_null("CrownWarm%s" % metal.capitalize()) as CanvasItem
+		if warm:
+			warm.visible = false
 
 
 func standing_bonus(alive_count: int) -> int:

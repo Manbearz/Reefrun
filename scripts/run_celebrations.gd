@@ -29,6 +29,8 @@ var _pb_done := false
 var _last_done := false
 var _ready_fx := false
 var _draw_warm := false
+var _warm_drawn := false
+var _warm_passes := 0
 
 
 func setup(host: Node) -> void:
@@ -52,6 +54,8 @@ func setup(host: Node) -> void:
 	_ready_fx = true
 	_reset_fx()
 	_begin_draw_warm()
+	if not RenderingServer.frame_post_draw.is_connected(_on_warm_drawn):
+		RenderingServer.frame_post_draw.connect(_on_warm_drawn)
 
 
 func on_run_started() -> void:
@@ -162,6 +166,13 @@ func _process(delta: float) -> void:
 	if not _ready_fx:
 		return
 	var step := maxf(delta, 0.0)
+	# The first process can run before the first draw. Keep the banners up
+	# until that draw has happened, otherwise the glyphs stay cold until
+	# Last Fish Standing.
+	if _hold_draw_warm():
+		_place_lines()
+		_show_draw_warm()
+		return
 	_finish_draw_warm()
 	_place_lines()
 	if _active != "":
@@ -284,23 +295,52 @@ func _begin_draw_warm() -> void:
 	# The lobby frame draws the banners and bursts before a swim can reach
 	# one fish. Activation then only shows work that is already on the GPU.
 	_draw_warm = true
+	_warm_drawn = false
+	_warm_passes = 0
+	if not RenderingServer.frame_post_draw.is_connected(_on_warm_drawn):
+		RenderingServer.frame_post_draw.connect(_on_warm_drawn)
+	_show_draw_warm()
+
+
+func _show_draw_warm() -> void:
+	_place_lines()
 	for line in [_pb_line, _last_line]:
 		if line == null:
 			continue
+		# Keep the banner on screen for the warm draw. Off-screen lines can be
+		# culled, and the first Last Fish Standing frame then pays for the glyphs.
 		line.visible = true
-		line.position = Vector2(-800.0, -800.0)
-		line.modulate = Color(Palette.GOLD.r, Palette.GOLD.g, Palette.GOLD.b, 0.04)
+		line.modulate = Color(Palette.GOLD.r, Palette.GOLD.g, Palette.GOLD.b, 0.03)
 	if _bubbles:
-		_bubbles.position = Vector2(-800.0, -800.0)
+		_bubbles.position = _bubble_at()
 		_bubbles.modulate.a = 0.04
 		_bubbles.restart()
 		_bubbles.emitting = true
+
+
+func _on_warm_drawn() -> void:
+	if _draw_warm:
+		_warm_drawn = true
+
+
+func _hold_draw_warm() -> bool:
+	if not _draw_warm:
+		return false
+	if _active != "" or not _queue.is_empty():
+		return false
+	_warm_passes += 1
+	if _warm_drawn:
+		return false
+	# Headless checks may never draw. A second process pass still ends the warm.
+	return _warm_passes < 2
 
 
 func _finish_draw_warm() -> void:
 	if not _draw_warm:
 		return
 	_draw_warm = false
+	if RenderingServer.frame_post_draw.is_connected(_on_warm_drawn):
+		RenderingServer.frame_post_draw.disconnect(_on_warm_drawn)
 	if _active != "" or not _queue.is_empty():
 		return
 	_hide_banners()

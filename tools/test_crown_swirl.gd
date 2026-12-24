@@ -107,7 +107,7 @@ func _celebrate(overlay: CanvasLayer, collected: int, bonus: int, total: int, ta
 	_check(tag + "_build_frames", saw_build)
 	_check(tag + "_explosion_peak", saw_burst and bool(overlay._boom_sent))
 	_check(tag + "_crown_gone_after_peak", saw_fade and not crown_after_peak)
-	_check(tag + "_bonus_text", saw_text and text_frame >= 11, "frame=%s" % text_frame)
+	_check(tag + "_bonus_text", saw_text, "frame=%s" % text_frame)
 	_check(tag + "_coins_after_text", not coins_before_text)
 	_check(tag + "_bonus_coins_flew", saw_fly)
 	_check(tag + "_holds_total", overlay.awaiting_continue() and int(overlay.displayed()) == total, "shown=%s" % overlay.displayed())

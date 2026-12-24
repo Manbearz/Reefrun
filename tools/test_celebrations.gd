@@ -309,7 +309,7 @@ class Runner extends Node:
 		var src := FileAccess.get_file_as_string("res://autoload/game_session.gd")
 		if src.find("submit_unlimited_score") < 0 or src.find("finalize_daily_attempt") < 0 or src.find("_upsert(daily") < 0:
 			return "leaderboard submission changed"
-		if src.find("if practice_daily or DiveTestMode.engaged():") < 0:
+		if src.find("if practice_daily or diagnostic_daily_active() or DiveTestMode.engaged():") < 0:
 			return "record_run lost its practice gate"
 		session.set("practice_daily", false)
 		session.set("match_mode", "unlimited")

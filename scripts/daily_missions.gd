@@ -731,16 +731,26 @@ static func icon_kind(mission_id: int, description: String = "") -> String:
 			return "stopwatch"
 		"earn_coins", "coin_runs":
 			return "coin"
-		"multi_threshold", "window_sum", "dive_lanes", "dive_left", "dive_right", "dive_dodge", "dive_mines":
+		"multi_threshold", "window_sum", "dive_lanes", "dive_left", "dive_right":
 			return "medal"
+		"dive_dodge", "dive_rocks":
+			return "rock"
+		"dive_mines":
+			return "mine"
 		"dive_enter", "dive_complete", "dive_one_run":
 			return "fish"
 		"dive_time", "coral_time":
 			return "stopwatch"
 		"shark_coins", "coral_coins", "dive_coins", "harpoon_coins":
 			return "coin"
-		"shark_complete", "coral_complete", "harpoon_complete", "event_count", "event_variety", "event_one_run":
-			return "fish"
+		"shark_dodge", "shark_complete":
+			return "shark"
+		"harpoon_dodge", "harpoon_complete":
+			return "harpoon"
+		"coral_complete":
+			return "coral"
+		"event_count", "event_variety", "event_one_run":
+			return "events"
 		_:
 			if lower.contains("second"):
 				return "stopwatch"
@@ -765,29 +775,29 @@ const RULE_ICONS := {
 	"coins_total": "collect_x_coins",
 	"coin_runs": "collect_coins",
 	"dives_entered": "enter_deep_dive",
-	"dive_seconds": "time_in_deep_dive",
 	"dives_completed": "complete_deep_dives",
 	"lanes_total": "change_lanes",
 	"lanes_left": "move_left",
 	"lanes_right": "move_right",
-	"obstacles_total": "dodge_obstacles",
-	"obstacles_best": "dodge_obstacles",
+	"obstacles_total": "rock",
+	"obstacles_best": "rock",
 	"mines_total": "mine",
 	"dives_best": "survive_without_hitting",
-	"sharks_dodged": "dodge_obstacles",
-	"harpoons_dodged": "dodge_obstacles",
-	"rocks_passed": "dodge_obstacles",
-	"coral_seconds": "survive_x_seconds",
-	"shark_coins": "collect_x_coins",
-	"coral_coins": "collect_x_coins",
-	"dive_coins": "collect_x_coins",
-	"harpoon_coins": "collect_x_coins",
-	"sharks_completed": "complete_runs",
-	"corals_completed": "complete_runs",
-	"harpoons_completed": "complete_runs",
-	"events_completed": "complete_runs",
-	"events_variety": "complete_runs",
-	"events_run_kinds": "complete_runs",
+	"dive_seconds": "dive_timer",
+	"sharks_dodged": "shark",
+	"harpoons_dodged": "harpoon",
+	"rocks_passed": "rock",
+	"coral_seconds": "coral_timer",
+	"shark_coins": "shark_coins",
+	"coral_coins": "coral_coins",
+	"dive_coins": "dive_coins",
+	"harpoon_coins": "harpoon_coins",
+	"sharks_completed": "shark",
+	"corals_completed": "coral_cave",
+	"harpoons_completed": "harpoon",
+	"events_completed": "events_all",
+	"events_variety": "events_all",
+	"events_run_kinds": "events_all",
 }
 
 static var _icon_textures: Dictionary = {}

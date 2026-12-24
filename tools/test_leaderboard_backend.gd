@@ -1573,7 +1573,7 @@ class MockServer extends RefCounted:
 
 	func _mutate(url: String, parsed: Dictionary, uid: String) -> Dictionary:
 		if url.ends_with("/claim_daily_attempt"):
-			return _claim(uid, _text(parsed.get("p_idempotency_key", null)))
+			return _claim(uid, _text(parsed.get("p_idempotency_key", null)), int(parsed.get("p_layout_version", 0)))
 		if url.ends_with("/get_daily_attempt_status"):
 			return _status(uid, _text(parsed.get("p_idempotency_key", null)))
 		if url.ends_with("/start_daily_attempt"):
@@ -1592,11 +1592,15 @@ class MockServer extends RefCounted:
 		unexpected += 1
 		return _err(401, "blocked")
 
-	func _claim(uid: String, key: String) -> Dictionary:
+	func _claim(uid: String, key: String, layout_version: int) -> Dictionary:
 		if uid == "":
 			return _err(401, "not authenticated")
 		if key == "":
 			return _err(400, "missing idempotency key")
+		# Production Daily is layout 5. The client refuses an unversioned id
+		# before it claims, and a mismatched layout must not consume a life.
+		if layout_version != 5:
+			return _err(400, "client_incompatible")
 		var today := _publish()
 		var cid := str(today.get("challenge_id", ""))
 		var mine := _rows_for(uid, cid)
@@ -1808,11 +1812,13 @@ class MockServer extends RefCounted:
 		if publish_zone == "utc":
 			resets = DailyChallengeScript.unix_utc(int(next.year), int(next.month), int(next.day))
 		return {
-			"challenge_id": DailyChallengeScript.challenge_id(date, RR.COURSE_VERSION, RR.PHYSICS_VERSION),
+			"challenge_id": DailyChallengeScript.layout_challenge_id(date, RR.COURSE_VERSION, RR.PHYSICS_VERSION, 5),
 			"challenge_date": date,
 			"course_seed": DailyChallengeScript.derive_seed(date, RR.COURSE_VERSION),
 			"course_version": RR.COURSE_VERSION,
 			"physics_version": RR.PHYSICS_VERSION,
+			"dive_layout_version": 5,
+			"layout_version": 5,
 			"as_of_unix": now_unix,
 			"resets_unix": resets,
 		}

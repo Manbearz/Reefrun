@@ -111,6 +111,7 @@ var _fly_to: Array[Vector2] = []
 var _fly_spin: Array[float] = []
 var _fly_rot: Array[float] = []
 var _fly_value: Array[int] = []
+var _fly_bonus: Array[bool] = []
 var _motes: Array[TextureRect] = []
 var _shower: Array[TextureRect] = []
 var _shower_on: Array[bool] = []
@@ -189,8 +190,8 @@ func prewarm() -> void:
 		_bonus_title.set_value("SILVER FINISH!")
 		_bonus_title.set_value("LAST FISH STANDING!")
 	if _bonus_amount:
-		_bonus_amount.set_value("+10 COINS")
-		_bonus_amount.set_value("+5 COINS")
+		_bonus_amount.set_value("+10")
+		_bonus_amount.set_value("+5")
 	if _tap:
 		_tap.set_value("TAP TO CONTINUE")
 	for burst in _bursts:
@@ -420,37 +421,41 @@ func layout() -> void:
 	var screen := RR.screen_size()
 	_dim.position = Vector2.ZERO
 	_dim.size = screen
-	var view := Vector2(RR.VIEW_W, RR.VIEW_H)
+	var view := screen
 	_root.position = Vector2.ZERO
 	_root.size = view
 	if _shake <= 0.0:
 		_stage.position = Vector2.ZERO
 	_stage.size = view
 	var coin_size := Vector2(112, 112)
-	var coin_pos := Vector2((view.x - coin_size.x) * 0.5, view.y * 0.34)
-	# A silver or gold crown takes the middle of the screen, so the coin and its
-	# count sit above it.
-	var crowned := _kind != KIND_NONE
 	var middle := _screen_center()
+	var crowned := _kind != KIND_NONE
+	# The counter stays in the same upper place, about a fifth of the way down.
+	var coin_top := view.y * 0.20
+	var counter_bottom := coin_top + coin_size.y + 10.0 + 72.0
 	if crowned:
-		coin_pos.y = middle.y - 322.0
+		var glow_top := middle.y - _crown_glow_half()
+		if counter_bottom + 18.0 > glow_top:
+			coin_top = maxf(view.y * 0.12, glow_top - 18.0 - (coin_size.y + 82.0))
+	var coin_pos := Vector2((view.x - coin_size.x) * 0.5, coin_top)
 	_place_coin(coin_pos, coin_size)
-	_title.position = Vector2(16, coin_pos.y - 84.0)
+	_title.position = Vector2(16, maxf(8.0, coin_pos.y - 44.0))
 	_title.size = Vector2(view.x - 32.0, 36.0)
 	_title.pivot_offset = _title.size * 0.5
 	_count.position = Vector2(16, coin_pos.y + coin_size.y + 10.0)
 	_count.size = Vector2(view.x - 32.0, 72.0)
 	_count.pivot_offset = _count.size * 0.5
-	_bonus_title.position = Vector2(16, _count.position.y + 74.0)
 	_bonus_title.size = Vector2(view.x - 32.0, 32.0)
 	_bonus_title.pivot_offset = _bonus_title.size * 0.5
-	_bonus_amount.position = Vector2(16, _bonus_title.position.y + 30.0)
-	if crowned:
-		# The amount goes right under the crown's ring, the banner under it.
-		_bonus_amount.position.y = middle.y + 78.0
-		_bonus_title.position.y = _bonus_amount.position.y + 34.0
-	_bonus_amount.size = Vector2(view.x - 32.0, 28.0)
+	_bonus_amount.size = Vector2(view.x - 32.0, 36.0)
 	_bonus_amount.pivot_offset = _bonus_amount.size * 0.5
+	if crowned:
+		# +5 or +10 sits under the centered crown, clear of the counter above.
+		_bonus_amount.position = Vector2(16, middle.y + _crown_art_half() + 10.0)
+		_bonus_title.position = Vector2(16, _bonus_amount.position.y + 38.0)
+	else:
+		_bonus_title.position = Vector2(16, _count.position.y + 74.0)
+		_bonus_amount.position = Vector2(16, _bonus_title.position.y + 30.0)
 	if _tap:
 		_tap.position = Vector2(16, view.y * 0.82)
 		_tap.size = Vector2(view.x - 32.0, 28.0)
@@ -459,6 +464,10 @@ func layout() -> void:
 	_rays.position = center
 	for burst in _bursts:
 		burst.position = center
+	if _bonus_amount:
+		_bonus_amount.z_index = 8
+	if _bonus_title:
+		_bonus_title.z_index = 8
 
 
 func _process(delta: float) -> void:
@@ -566,6 +575,7 @@ func _build() -> void:
 		_fly_spin.append(0.0)
 		_fly_rot.append(0.0)
 		_fly_value.append(0)
+		_fly_bonus.append(false)
 	for i in SHOWER:
 		var drop := _picture()
 		drop.visible = false
@@ -901,6 +911,18 @@ func _crown_art_center() -> Vector2:
 	return Vector2(204.0, 101.0) if _kind == KIND_GOLD else Vector2(196.0, 85.0)
 
 
+func _crown_art_half() -> float:
+	var draw_w := 322.0 if _kind == KIND_GOLD else 262.0
+	var frame_h := 214.0 if _kind == KIND_GOLD else 207.0
+	var frame_w := 417.0 if _kind == KIND_GOLD else 386.0
+	return draw_w * frame_h / frame_w * 0.5
+
+
+func _crown_glow_half() -> float:
+	# Gold keeps the larger swirl. Both stay clear of the upper coin counter.
+	return 118.0 if _kind == KIND_GOLD else 92.0
+
+
 func _crown_point() -> Vector2:
 	return _screen_center()
 
@@ -911,6 +933,7 @@ func _hide_crown_sheet() -> void:
 	_crown.visible = false
 	_crown.modulate.a = 0.0
 	_sheet_live = false
+	_hide_swirl()
 
 
 func _start_boom() -> void:
@@ -1045,20 +1068,20 @@ func _lift_title_for_sheet() -> void:
 	if _title == null or _crown == null or not _crown.visible:
 		return
 	var limit := _crown.position.y - _title.size.y - 8.0
-	_title.position.y = minf(_coin.position.y - 84.0, maxf(12.0, limit))
+	_title.position.y = minf(maxf(8.0, _coin.position.y - 44.0), maxf(12.0, limit))
 
 
 func _restore_title_pos() -> void:
 	if _title == null or _coin == null:
 		return
-	_title.position.y = _coin.position.y - 84.0
+	_title.position.y = maxf(8.0, _coin.position.y - 44.0)
 
 
 func _lift_title_for_swirl() -> void:
 	if _title == null or _swirl_back == null or not _swirl_back.visible:
 		return
 	var limit := _swirl_back.position.y - _title.size.y - 10.0
-	_title.position.y = minf(_coin.position.y - 84.0, maxf(12.0, limit))
+	_title.position.y = minf(maxf(8.0, _coin.position.y - 44.0), maxf(12.0, limit))
 
 
 func _picture() -> TextureRect:
@@ -1193,12 +1216,14 @@ func _show_bonus_copy() -> void:
 		_bonus_title.set_value("LAST FISH STANDING!")
 	else:
 		_bonus_title.set_value("SILVER FINISH!")
-	_bonus_amount.set_value("+%d COINS" % _bonus)
+	_bonus_amount.set_value("+%d" % _bonus)
 	_bonus_title.visible = true
 	_bonus_title.modulate.a = 0.0
 	_bonus_title.scale = Vector2.ONE * (0.62 if _kind == KIND_GOLD else 0.74)
-	_bonus_amount.visible = false
+	_bonus_amount.visible = true
+	_bonus_amount.modulate.a = 1.0
 	_bonus_amount.scale = Vector2.ONE
+	_bonus_text_shown = true
 
 
 func _apply_crown_in(u: float) -> void:
@@ -1465,12 +1490,12 @@ func _tick_flyers(delta: float) -> void:
 		var flyer := _flyers[i]
 		flyer.visible = true
 		flyer.modulate.a = 1.0
-		var bonus_flight := _bonus_wave_started and _fly_to[i].y > _coin.position.y + _coin.size.y
-		flyer.size = Vector2(46, 46) if bonus_flight else Vector2(34, 34)
+		var bonus_flight := _fly_bonus[i]
+		flyer.size = Vector2(28, 28) if bonus_flight else Vector2(34, 34)
 		flyer.pivot_offset = flyer.size * 0.5
 		flyer.position = pos - flyer.size * 0.5
 		flyer.rotation = _fly_rot[i]
-		flyer.scale = Vector2.ONE * (lerpf(0.92, 0.62, travel) if bonus_flight else lerpf(0.55, 0.28, travel))
+		flyer.scale = Vector2.ONE * (lerpf(0.85, 0.55, travel) if bonus_flight else lerpf(0.55, 0.28, travel))
 		if t >= 1.0:
 			_fly_on[i] = false
 			flyer.visible = false
@@ -1551,19 +1576,22 @@ func _launch_wave(amount: int, bonus: bool) -> void:
 	var dest := center
 	if bonus and _count != null:
 		dest = _count.position + Vector2(_count.size.x * 0.5, _count.size.y * 0.42)
+	var screen := RR.screen_size()
 	for i in count:
 		var ang := float(i) / float(count) * TAU + (0.7 if bonus else 0.35)
-		var reach := (128.0 if _kind == KIND_GOLD else 86.0) if bonus else 230.0
+		var reach := (36.0 if _kind == KIND_GOLD else 24.0) if bonus else 230.0
 		var origin := center
 		if bonus:
 			origin = _boom_at if _boom_at != Vector2.ZERO else _crown_point()
-		var start := origin + Vector2(cos(ang), sin(ang) * 0.72) * reach
+		var start := origin + Vector2(cos(ang), sin(ang) * 0.45) * reach
 		if not bonus:
-			start.x = clampf(start.x, 28.0, RR.VIEW_W - 28.0)
-			start.y = clampf(start.y, 96.0, RR.VIEW_H * 0.78)
-		var side := Vector2(-sin(ang), cos(ang)) * (118.0 if bonus else 120.0)
-		var ctrl := start.lerp(dest, 0.38) + side + Vector2(0, 18.0 if bonus else -20.0)
+			start.x = clampf(start.x, 28.0, screen.x - 28.0)
+			start.y = clampf(start.y, 96.0, screen.y * 0.78)
+		var side := Vector2(-sin(ang), cos(ang)) * (70.0 if bonus else 120.0)
+		# Bonus coins leave the explosion and rise into the upper counter.
+		var ctrl := start.lerp(dest, 0.42) + side + Vector2(0, -48.0 if bonus else -20.0)
 		_fly_on[i] = true
+		_fly_bonus[i] = bonus
 		_fly_delay[i] = 0.0 if count == 1 else window * float(i) / float(count - 1)
 		_fly_dur[i] = travel
 		_fly_from[i] = start

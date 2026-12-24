@@ -468,6 +468,12 @@ func _test_overlay_mapping() -> bool:
 		"coin": 0,
 		"flag": 0,
 		"medal": 0,
+		"shark": 0,
+		"harpoon": 0,
+		"rock": 0,
+		"mine": 0,
+		"coral": 0,
+		"events": 0,
 	}
 	for mission in Missions.catalog():
 		var mission_id := int(mission.get("id", 0))
@@ -489,24 +495,32 @@ func _test_overlay_mapping() -> bool:
 					expected = "stopwatch"
 				"earn_coins", "coin_runs":
 					expected = "coin"
-				"multi_threshold", "window_sum", "dive_lanes", "dive_left", "dive_right", "dive_dodge", "dive_mines":
+				"multi_threshold", "window_sum", "dive_lanes", "dive_left", "dive_right":
 					expected = "medal"
+				"dive_dodge", "dive_rocks":
+					expected = "rock"
+				"dive_mines":
+					expected = "mine"
 				"dive_enter", "dive_complete", "dive_one_run":
 					expected = "fish"
 				"dive_time", "coral_time":
 					expected = "stopwatch"
 				"shark_coins", "coral_coins", "dive_coins", "harpoon_coins":
 					expected = "coin"
-				"shark_complete", "coral_complete", "harpoon_complete", "event_count", "event_variety", "event_one_run":
-					expected = "fish"
-				"shark_dodge", "harpoon_dodge", "dive_rocks":
-					expected = "medal"
+				"shark_dodge", "shark_complete":
+					expected = "shark"
+				"harpoon_dodge", "harpoon_complete":
+					expected = "harpoon"
+				"coral_complete":
+					expected = "coral"
+				"event_count", "event_variety", "event_one_run":
+					expected = "events"
 		if kind != expected:
 			return false
 		var tier := str(mission.get("tier", ""))
 		if int(mission.get("reward", 0)) != int(Missions.REWARDS.get(tier, -1)):
 			return false
-	return int(kinds.pipe) > 0 and int(kinds.fish) > 0 and int(kinds.stopwatch) > 0 and int(kinds.coin) > 0 and int(kinds.flag) > 0 and int(kinds.medal) > 0
+	return int(kinds.pipe) > 0 and int(kinds.fish) > 0 and int(kinds.stopwatch) > 0 and int(kinds.coin) > 0 and int(kinds.flag) > 0 and int(kinds.medal) > 0 and int(kinds.shark) > 0 and int(kinds.harpoon) > 0 and int(kinds.rock) > 0 and int(kinds.mine) > 0 and int(kinds.coral) > 0 and int(kinds.events) > 0
 
 
 func _test_countdown() -> bool:
@@ -1105,15 +1119,16 @@ func _test_mission_icons() -> bool:
 		30: "pipes",
 		46: "enter_deep_dive",
 		47: "change_lanes",
-		48: "time_in_deep_dive",
+		48: "dive_timer",
 		49: "move_left",
-		51: "dodge_obstacles",
+		51: "rock",
 		52: "move_right",
 		55: "complete_deep_dives",
 		66: "mine",
 		78: "survive_without_hitting",
-		89: "dodge_obstacles",
+		89: "rock",
 		90: "enter_deep_dive",
+		91: "shark",
 	}
 	var used := {}
 	for mission in Missions.catalog():

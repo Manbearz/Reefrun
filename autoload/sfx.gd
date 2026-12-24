@@ -167,7 +167,8 @@ func play_last_fish() -> void:
 		return
 	play("last_fish", -8.0)
 	last_fish_plays += 1
-	_nudge_haptic()
+	# The chime stays on this frame. The haptic can wait until the swim has drawn.
+	call_deferred("_nudge_haptic")
 
 
 func play_shark_warn() -> void:
