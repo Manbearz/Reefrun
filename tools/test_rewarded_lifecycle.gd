@@ -159,7 +159,7 @@ func _check_configuration() -> void:
 	_check("production_ios_ids_unchanged", AdCfg.IOS_APP_ID == "ca-app-pub-5190108736982657~5175195159" and AdCfg.IOS_REWARDED_UNIT_ID == "ca-app-pub-5190108736982657/2549031818")
 	_check("diagnostic_test_unit_unchanged", AdCfg.IOS_TEST_REWARDED_UNIT_ID == "ca-app-pub-3940256099942544/1712485313" and AdCfg.ANDROID_TEST_REWARDED_UNIT_ID == "ca-app-pub-3940256099942544/5224354917")
 	_check("android_unit_unchanged", AdCfg.ANDROID_REWARDED_UNIT_ID == "ca-app-pub-5190108736982657/3355591884" and AdCfg.ANDROID_APP_ID == "ca-app-pub-5190108736982657~2452653885")
-	_check("build_modes_unchanged", AdBuild.IOS_MODE == "production" and AdBuild.ANDROID_MODE == "test" and AdBuild.IOS_OUTPUT_MARKER == "REEFRUN_IOS_AD_MODE=production")
+	_check("build_modes_unchanged", AdBuild.IOS_MODE == "production" and AdBuild.ANDROID_MODE == "production" and AdBuild.IOS_OUTPUT_MARKER == "REEFRUN_IOS_AD_MODE=production" and AdBuild.ANDROID_OUTPUT_MARKER == "REEFRUN_ANDROID_AD_MODE=production")
 	_check("workflow_keeps_diagnostic_and_production", workflow.contains("ca-app-pub-5190108736982657/2549031818") and workflow.contains("ca-app-pub-3940256099942544/1712485313") and workflow.contains("diagnostic"))
 	_check("ios27_toolchain_is_pinned", workflow.contains("runs-on: xcode-27") and workflow.contains("stable Xcode 27.2") and workflow.contains("required_xcode = (27, 2)") and workflow.contains("required_sdk = (27, 2)") and not workflow.contains("runs-on: macos-26"))
 	var ads_plugin := FileAccess.get_file_as_string("res://addons/admob/ios/bin/ads/poing_godot_admob_ads.gd")

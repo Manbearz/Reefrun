@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       ad_mode:
-        description: production requests the live iOS rewarded unit ca-app-pub-5190108736982657/2549031818. diagnostic rewrites this checkout only and requests Google's official rewarded test unit ca-app-pub-3940256099942544/1712485313 for internal TestFlight. Diagnostic builds cannot be submitted for App Store release. Android stays on Google's test unit.
+        description: production requests the live iOS rewarded unit ca-app-pub-5190108736982657/2549031818 and requires Android production mode. diagnostic rewrites this checkout only and requests Google's official rewarded test unit ca-app-pub-3940256099942544/1712485313 for internal TestFlight. Diagnostic builds cannot be submitted for App Store release.
         required: true
         type: choice
         default: production

@@ -50,10 +50,20 @@ def check_source(platform: str, mode: str) -> tuple[str, str]:
         fail(f"ANDROID_OUTPUT_MARKER is {android_marker!r}.")
     packed = ios_mode if platform == "ios" else android_mode
     marker = ios_marker if platform == "ios" else android_marker
-    if platform == "ios" and android_mode != "test":
+    if mode == "production" and (ios_mode != "production" or android_mode != "production"):
         fail(
-            "This iOS export requires ANDROID_MODE to stay \"test\". "
-            f"It is {android_mode!r}, so the same source would request live Android ads."
+            "A production export requires both IOS_MODE and ANDROID_MODE to be production. "
+            f"iOS is {ios_mode!r} and Android is {android_mode!r}."
+        )
+    if mode == "diagnostic" and platform == "ios" and android_mode != "production":
+        fail(
+            "An iOS diagnostic export requires ANDROID_MODE to stay production. "
+            f"It is {android_mode!r}."
+        )
+    if mode == "diagnostic" and platform == "android" and ios_mode != "production":
+        fail(
+            "An Android diagnostic export requires IOS_MODE to stay production. "
+            f"It is {ios_mode!r}."
         )
     if mode != packed:
         fail(

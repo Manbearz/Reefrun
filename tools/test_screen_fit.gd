@@ -107,7 +107,7 @@ func _preset() -> bool:
 		'exclude_filter="res://tools/*,tools/*,res://node_modules/*,node_modules/*"',
 		'keystore/release_password=""',
 		"screen/edge_to_edge=true",
-		"version/code=2",
+		"version/code=3",
 	]
 	for needle in needles:
 		if not android.contains(needle):
@@ -131,12 +131,13 @@ func _preset() -> bool:
 		return false
 	var mode := FileAccess.get_file_as_string("res://scripts/ads/ad_build_mode.gd")
 	return (
-		mode.contains('const ANDROID_MODE := "test"')
-		and mode.contains('const ANDROID_OUTPUT_MARKER := "REEFRUN_ANDROID_AD_MODE=test"')
+		mode.contains('const ANDROID_MODE := "production"')
+		and mode.contains('const ANDROID_OUTPUT_MARKER := "REEFRUN_ANDROID_AD_MODE=production"')
 		and mode.contains('const IOS_MODE := "production"')
 		and ads.contains('normalize_mode(mode) != "production"')
+		and ads.contains("ca-app-pub-5190108736982657/3355591884")
 		and ads.contains("ca-app-pub-3940256099942544/5224354917")
-		and workflow.contains("default: test")
+		and workflow.contains("default: production")
 		and workflow.contains("--platform android")
 	)
 

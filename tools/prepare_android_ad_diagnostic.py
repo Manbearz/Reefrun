@@ -3,7 +3,7 @@
 Rewrites only the packed Android mode to "diagnostic". Diagnostic mode still
 requests Google's official Android rewarded test unit. The production Android
 unit, the iOS mode, and both AdMob app ids stay where they are. The committed
-Android mode stays "test". Do not commit this rewrite, and do not upload the
+Android mode stays "production". Do not commit this rewrite, and do not upload the
 result to Google Play.
 """
 
@@ -19,9 +19,9 @@ PROJECT_FILE = ROOT / "project.godot"
 DEMO_UNIT = "ca-app-pub-3940256099942544/5224354917"
 PRODUCTION_UNIT = "ca-app-pub-5190108736982657/3355591884"
 ANDROID_APP_ID = "ca-app-pub-5190108736982657~2452653885"
-COMMITTED_MODE = 'const ANDROID_MODE := "test"'
+COMMITTED_MODE = 'const ANDROID_MODE := "production"'
 DIAGNOSTIC_MODE = 'const ANDROID_MODE := "diagnostic"'
-COMMITTED_MARKER = 'const ANDROID_OUTPUT_MARKER := "REEFRUN_ANDROID_AD_MODE=test"'
+COMMITTED_MARKER = 'const ANDROID_OUTPUT_MARKER := "REEFRUN_ANDROID_AD_MODE=production"'
 DIAGNOSTIC_MARKER = 'const ANDROID_OUTPUT_MARKER := "REEFRUN_ANDROID_AD_MODE=diagnostic"'
 
 
@@ -48,8 +48,8 @@ def main() -> None:
         fail("IOS_MODE must stay on the committed production selection.")
     if COMMITTED_MODE not in mode_text or COMMITTED_MARKER not in mode_text:
         fail(
-            "ANDROID_MODE is not test. The committed source must stay on Google's "
-            "test unit. Refusing to treat another mode as this diagnostic."
+            "ANDROID_MODE is not production. The committed source must stay on the "
+            "live unit. Refusing to treat another mode as this diagnostic."
         )
     if mode_text.count(COMMITTED_MODE) != 1 or mode_text.count(COMMITTED_MARKER) != 1:
         fail("Expected exactly one Android mode and one Android output marker.")

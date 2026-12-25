@@ -43,8 +43,8 @@ def main() -> None:
         fail("ad_config.gd no longer contains both the production unit and Google's test unit.")
     if f'general/ios/app_id="{IOS_APP_ID}"' not in project_text:
         fail("project.godot no longer has ReefRun's iOS AdMob app id.")
-    if 'const ANDROID_MODE := "test"' not in mode_text:
-        fail("ANDROID_MODE must stay on Google's test unit.")
+    if 'const ANDROID_MODE := "production"' not in mode_text:
+        fail("ANDROID_MODE must stay on the committed production selection.")
     if PRODUCTION_MODE not in mode_text or PRODUCTION_MARKER not in mode_text:
         fail(
             "IOS_MODE is not production. The committed source must stay on the "

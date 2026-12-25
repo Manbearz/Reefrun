@@ -13,10 +13,10 @@ on:
         type: boolean
         default: false
       ad_mode:
-        description: Android rewarded ads. test is the default and matches the committed ANDROID_MODE. diagnostic packs Google's test unit and the layout 7 Daily test menu for this APK only. production is refused while ANDROID_MODE is test. The iOS mode does not change this.
+        description: Android rewarded ads. production is the default and requests the live Android unit ca-app-pub-5190108736982657/3355591884. diagnostic rewrites this checkout only and requests Google's official rewarded test unit. test is refused while ANDROID_MODE is production. The iOS mode stays production.
         required: true
         type: choice
-        default: test
+        default: production
         options:
           - test
           - diagnostic
@@ -57,10 +57,10 @@ jobs:
       - name: Check the committed rewarded ad mode
         run: |
           set -euo pipefail
-          if [ "${AD_MODE:-test}" = "diagnostic" ]; then
-            python3 tools/check_ad_build_mode.py --platform android --mode test
+          if [ "${AD_MODE:-production}" = "diagnostic" ]; then
+            python3 tools/check_ad_build_mode.py --platform android --mode production
           else
-            python3 tools/check_ad_build_mode.py --platform android --mode "${AD_MODE:-test}"
+            python3 tools/check_ad_build_mode.py --platform android --mode "${AD_MODE:-production}"
           fi
 
       - name: Pack diagnostic mode for this APK only
@@ -451,13 +451,16 @@ jobs:
           "$AAPT" dump xmltree build/Reefrun.apk AndroidManifest.xml > "$RUNNER_TEMP/apk-manifest.txt"
           printf '%s\n' "$manifest" > "$RUNNER_TEMP/aab-manifest.txt"
           python3 -m pip install --disable-pip-version-check zstandard
-          python3 tools/check_ad_build_mode.py --platform android --mode "${AD_MODE:-test}" --manifest-file "$RUNNER_TEMP/apk-manifest.txt" --manifest-file "$RUNNER_TEMP/aab-manifest.txt" --package build/Reefrun.apk --package build/Reefrun.aab
+          python3 tools/check_ad_build_mode.py --platform android --mode "${AD_MODE:-production}" --manifest-file "$RUNNER_TEMP/apk-manifest.txt" --manifest-file "$RUNNER_TEMP/aab-manifest.txt" --package build/Reefrun.apk --package build/Reefrun.aab
           "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs build/Reefrun.apk
-          if [ "${AD_MODE:-test}" = "diagnostic" ] && [ "${ANDROID_VERSION_CODE}" != "2" ]; then
+          if [ "${AD_MODE:-production}" = "production" ]; then
+            python3 tools/check_ad_build_mode.py --platform android --mode production --package build/Reefrun.apk --package build/Reefrun.aab
+          fi
+          if [ "${AD_MODE:-production}" = "diagnostic" ] && [ "${ANDROID_VERSION_CODE}" != "2" ]; then
             echo "This diagnostic APK must use version code 2."
             exit 1
           fi
-          if [ "${AD_MODE:-test}" = "diagnostic" ]; then
+          if [ "${AD_MODE:-production}" = "diagnostic" ]; then
             python3 - <<'PY'
           import pathlib
           import sys

@@ -557,7 +557,7 @@ func _test_platforms() -> void:
 	_check("platforms_share_mobile_provider", ios.contains("extends MobileRewardedAds") and android.contains("extends MobileRewardedAds"))
 	_check("desktop_stays_on_test", AdCfg.monetization_mode() == "test" and not AdCfg.is_production_ads())
 	_check("packed_ios_mode_is_production", AdCfg.mode_for_platform("ios") == "production")
-	_check("packed_android_mode_is_test", AdCfg.mode_for_platform("android") == "test")
+	_check("packed_android_mode_is_production", AdCfg.mode_for_platform("android") == "production")
 	var live_selection := AdCfg.describe_rewarded_selection("production", AdCfg.IOS_REWARDED_UNIT_ID)
 	var sample_selection := AdCfg.describe_rewarded_selection("test", AdCfg.IOS_TEST_REWARDED_UNIT_ID)
 	_check("selection_log_names_live_ios_unit", live_selection == "ad_mode=production unit=ca-app-pub-5190108736982657/2549031818 unit_kind=live" and AdCfg.rewarded_selection_note("production", AdCfg.IOS_REWARDED_UNIT_ID).contains("Test Ad label") and not live_selection.contains("idfa"))
@@ -566,7 +566,7 @@ func _test_platforms() -> void:
 	var diagnostic_note := AdCfg.describe_rewarded_selection("diagnostic", AdCfg.IOS_TEST_REWARDED_UNIT_ID)
 	_check("diagnostic_ios_unit_is_google_official", AdCfg.normalize_mode("diagnostic") == "diagnostic" and AdCfg.rewarded_unit_for("ios", "diagnostic") == "ca-app-pub-3940256099942544/1712485313" and AdCfg.rewarded_unit_for("ios", "diagnostic") == AdCfg.IOS_TEST_REWARDED_UNIT_ID and AdCfg.rewarded_unit_for("ios", "production") == AdCfg.IOS_REWARDED_UNIT_ID)
 	_check("diagnostic_log_names_mode_and_unit", diagnostic_note == "ad_mode=diagnostic unit=ca-app-pub-3940256099942544/1712485313 unit_kind=google_sample" and AdCfg.rewarded_selection_note("diagnostic", AdCfg.IOS_TEST_REWARDED_UNIT_ID).contains("Internal TestFlight only") and not diagnostic_note.contains("secret") and AdCfg.IOS_APP_ID == "ca-app-pub-5190108736982657~5175195159")
-	_check("packed_android_unit_is_google_test", AdCfg.rewarded_unit_for("android", AdCfg.mode_for_platform("android")) == AdCfg.ANDROID_TEST_REWARDED_UNIT_ID and AdCfg.is_google_test_rewarded_unit(AdCfg.rewarded_unit_for("android", AdCfg.mode_for_platform("android"))))
+	_check("packed_android_unit_is_production", AdCfg.rewarded_unit_for("android", AdCfg.mode_for_platform("android")) == "ca-app-pub-5190108736982657/3355591884" and AdCfg.rewarded_unit_for("android", AdCfg.mode_for_platform("android")) == AdCfg.ANDROID_REWARDED_UNIT_ID and not AdCfg.is_google_test_rewarded_unit(AdCfg.rewarded_unit_for("android", AdCfg.mode_for_platform("android"))))
 	_check("android_test_unit", AdCfg.rewarded_unit_for("android", "test") == AdCfg.ANDROID_TEST_REWARDED_UNIT_ID)
 	_check("ios_test_unit", AdCfg.rewarded_unit_for("ios", "test") == AdCfg.IOS_TEST_REWARDED_UNIT_ID)
 	_check("ambiguous_mode_is_test", AdCfg.rewarded_unit_for("android", "") == AdCfg.ANDROID_TEST_REWARDED_UNIT_ID and AdCfg.rewarded_unit_for("ios", "release") == AdCfg.IOS_TEST_REWARDED_UNIT_ID)
@@ -589,7 +589,7 @@ func _test_platforms() -> void:
 	_check("packed_mode_refuses_diagnostic_consent", not probe.configure_diagnostic_consent(DebugScript.GEO_EEA, "hashed-device"))
 	probe.free()
 	_test_att_policy(mobile_source)
-	_warn("iOS and Android use one GDScript provider. The native PoingGodotAdMob singletons are not in this Windows run, so load, show, consent forms, and real callbacks were not executed. No ad request was made. The packed iOS mode selects the production iOS rewarded unit. Google's iOS test unit is still the test-mode unit. The packed Android mode stays on Google's test unit.")
+	_warn("iOS and Android use one GDScript provider. The native PoingGodotAdMob singletons are not in this Windows run, so load, show, consent forms, and real callbacks were not executed. No ad request was made. The packed iOS mode selects the production iOS rewarded unit. The packed Android mode selects the production Android rewarded unit. Google's test units remain the test-mode and diagnostic units.")
 	_warn("Headless mode cannot confirm the offer artwork's spacing. The Yes and No hotspots, the failure note, and the post-run buttons were exercised. A phone screenshot is still needed for alignment.")
 
 
