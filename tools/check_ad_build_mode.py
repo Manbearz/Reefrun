@@ -195,6 +195,8 @@ def check_packages(paths: list[str], marker: str, unit: str) -> None:
                 print(f"Found rewarded unit {unit} in {package}.")
             if production_bytes in haystack:
                 saw_production_constant = True
+    if not parsed_pack:
+        fail("No Godot pack could be read from the exported package.")
     if not saw_marker:
         fail(
             "The exported package does not contain "
@@ -207,11 +209,17 @@ def check_packages(paths: list[str], marker: str, unit: str) -> None:
         fail("The diagnostic export dropped the production rewarded unit constant.")
     if marker.endswith("=diagnostic") and saw_production_constant:
         print(f"Production unit {production_unit} is still in the export and is not the selected unit.")
-    if not parsed_pack:
-        fail("No Godot pack could be read from the exported package.")
+
+
+PACK_SPARSE_BUNDLE = 1 << 2
 
 
 def script_text(package: pathlib.Path, blob: bytes) -> tuple[bytes, int]:
+    # Godot 4.7 Android exports keep the pack directory in assets.sparsepck and
+    # store each script as its own zip entry. The directory offsets are not file data.
+    sparse_text, sparse_count = read_sparse_scripts(blob)
+    if sparse_count:
+        return sparse_text, sparse_count
     chunks = []
     packs = 0
     for candidate in iter_blobs(package, blob):
@@ -220,6 +228,78 @@ def script_text(package: pathlib.Path, blob: bytes) -> tuple[bytes, int]:
             packs += count
             chunks.append(text)
     return b"\n".join(chunks), packs
+
+
+def read_sparse_scripts(blob: bytes) -> tuple[bytes, int]:
+    if blob[:2] != b"PK":
+        return b"", 0
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(blob))
+    except zipfile.BadZipFile:
+        return b"", 0
+    names = set(archive.namelist())
+    sparse_names = [name for name in names if name.endswith(".sparsepck")]
+    if not sparse_names:
+        return b"", 0
+    out = bytearray()
+    found = 0
+    for sparse_name in sparse_names:
+        header = archive.read(sparse_name)
+        if len(header) < 24 or not header.startswith(b"GDPC"):
+            continue
+        flags = struct.unpack_from("<I", header, 20)[0]
+        if not flags & PACK_SPARSE_BUNDLE:
+            continue
+        base = sparse_name.rsplit("/", 1)[0] if "/" in sparse_name else ""
+        for path in pack_script_paths(header):
+            relative = path.decode("utf-8", "replace")
+            if relative.startswith("res://"):
+                relative = relative[6:]
+            candidates = [relative, f"assets/{relative}"]
+            if base:
+                candidates.insert(0, f"{base}/{relative}")
+            data = b""
+            for candidate in candidates:
+                if candidate in names:
+                    data = archive.read(candidate)
+                    break
+            if not data:
+                fail(f"Sparse pack {sparse_name} lists {relative}, but that script is missing from the package.")
+            found += 1
+            if data.startswith(b"GDSC"):
+                out.extend(decompress_gdsc(data))
+            else:
+                out.extend(data)
+            out.extend(b"\n")
+    return bytes(out), found
+
+
+def pack_script_paths(blob: bytes) -> list[bytes]:
+    if len(blob) < 40 or not blob.startswith(b"GDPC"):
+        return []
+    version = struct.unpack_from("<I", blob, 4)[0]
+    if version < 2:
+        return []
+    _file_base, dir_offset = struct.unpack_from("<QQ", blob, 24)
+    if dir_offset <= 0 or dir_offset + 4 > len(blob):
+        return []
+    count = struct.unpack_from("<I", blob, dir_offset)[0]
+    if count <= 0 or count > 100000:
+        return []
+    cursor = dir_offset + 4
+    paths = []
+    for _ in range(count):
+        if cursor + 4 > len(blob):
+            return []
+        length = struct.unpack_from("<I", blob, cursor)[0]
+        cursor += 4
+        if length > 4096 or cursor + length + 36 > len(blob):
+            return []
+        path = blob[cursor:cursor + length].split(b"\x00", 1)[0]
+        cursor += length + 16 + 16 + 4
+        if path.endswith(b".gdc") or path.endswith(b".gd"):
+            paths.append(path)
+    return paths
 
 
 def iter_blobs(package: pathlib.Path, blob: bytes):
@@ -251,6 +331,9 @@ def read_pack(blob: bytes) -> tuple[bytes, int]:
         return b"", 0
     version = struct.unpack_from("<I", blob, 4)[0]
     if version < 2:
+        return b"", 0
+    flags = struct.unpack_from("<I", blob, 20)[0]
+    if flags & PACK_SPARSE_BUNDLE:
         return b"", 0
     file_base, dir_offset = struct.unpack_from("<QQ", blob, 24)
     if dir_offset <= 0 or dir_offset + 4 > len(blob):
