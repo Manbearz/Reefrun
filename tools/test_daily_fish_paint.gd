@@ -18,6 +18,7 @@ func _run() -> void:
 	ok = _check("spent_fish_use_gray_textures", _spent_textures()) and ok
 	ok = _check("compressed_source_becomes_gray", _compressed_source()) and ok
 	ok = _check("missing_gray_does_not_keep_color", _missing_gray()) and ok
+	ok = _check("daily_status_report_is_disabled", _status_report_disabled()) and ok
 	ok = _check("status_report_reads_fish_pixels", _status_report()) and ok
 	print("[daily-fish-paint] ok=%s" % ok)
 	quit(0 if ok else 1)
@@ -126,9 +127,19 @@ func _missing_gray() -> bool:
 	return not kept_color
 
 
+func _status_report_disabled() -> bool:
+	var panel := load("res://scenes/menu/daily_status_report_panel.gd")
+	var settings := FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
+	return (
+		not ReportGate.enabled()
+		and panel != null
+		and not panel.offered()
+		and settings.find("if preload(\"res://scripts/daily_status_report.gd\").enabled():") >= 0
+		and settings.find("DAILY STATUS") >= 0
+	)
+
+
 func _status_report() -> bool:
-	if not ReportGate.enabled():
-		return false
 	var menu = _menu()
 	if menu == null:
 		return false

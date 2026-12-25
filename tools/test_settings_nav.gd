@@ -199,6 +199,8 @@ func _account_round_trip(menu, session) -> bool:
 		return false
 	if settings.get_node_or_null("AdDiagnosticsButton") != null:
 		return false
+	if settings.get_node_or_null("DailyStatusButton") != null:
+		return false
 	if not _inside(settings):
 		return false
 	if not _press_label(settings, "ACCOUNT"):

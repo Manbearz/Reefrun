@@ -1,8 +1,7 @@
 extends Control
 
 # Read-only Daily status report. The Copy button copies the same text.
-# Production builds show this only while scripts/daily_status_report.gd stays enabled.
-# Remove or disable that flag before App Store submission.
+# Production builds hide this panel while scripts/daily_status_report.gd stays disabled.
 
 const ReportGate := preload("res://scripts/daily_status_report.gd")
 const _PANEL := preload("res://scenes/menu/daily_status_report_panel.gd")

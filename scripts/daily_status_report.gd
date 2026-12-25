@@ -1,8 +1,8 @@
 extends RefCounted
 
 # Temporary TestFlight Daily status report.
-# Set ENABLED to false, or remove the Settings entry, before App Store submission.
-const ENABLED := true
+# Disabled for the production release candidate. The Settings entry stays hidden.
+const ENABLED := false
 
 
 static func enabled() -> bool:
