@@ -42,6 +42,7 @@ var _block_reason := ""
 var _consent_busy := false
 var _consent_resolved := false
 var _ump_form_presented := false
+var _privacy_form_busy := false
 var _debug_geography := 0
 var _debug_device_id := ""
 var _tracking_status := TrackingPolicy.Status.UNAVAILABLE
@@ -78,7 +79,7 @@ func _exit_tree() -> void:
 func _notification(what: int) -> void:
 	if what != NOTIFICATION_APPLICATION_RESUMED:
 		return
-	if not _native_mobile() or _consent_busy or _showing:
+	if not _native_mobile() or _consent_busy or _privacy_form_busy or _showing:
 		return
 	_request_consent()
 
@@ -98,6 +99,10 @@ func privacy_options_required() -> bool:
 func show_privacy_options() -> void:
 	if not _privacy_options_required or not Engine.has_singleton("PoingGodotAdMobConsentInformation"):
 		return
+	if _consent_busy or _privacy_form_busy:
+		_log("privacy choices ignored while a consent form is already open")
+		return
+	_privacy_form_busy = true
 	UserMessagingPlatform.show_privacy_options_form(_on_privacy_options_dismissed)
 
 
@@ -121,6 +126,7 @@ func configure_diagnostic_consent(geography: int, device_id: String) -> bool:
 	_debug_device_id = device_id.strip_edges()
 	_ump_form_presented = false
 	_consent_busy = false
+	_privacy_form_busy = false
 	if Engine.has_singleton("PoingGodotAdMobConsentInformation"):
 		UserMessagingPlatform.consent_information.reset()
 	_log("diagnostic consent geography=%s" % ConsentDebugScript.geography_name(geography))
@@ -361,8 +367,9 @@ static func describe_form_error(error) -> String:
 
 
 static func consent_status_allows(status: int) -> bool:
-	# Matches UMP canRequestAds: only a finished "not required" or "obtained"
-	# state may request ads. Unknown, required, and an error are not permission.
+	# The installed Poing plugin does not expose native canRequestAds.
+	# Google's documented rule is the same status gate: only a finished
+	# "not required" or "obtained" state may request ads.
 	return (
 		status == ConsentInformation.ConsentStatus.NOT_REQUIRED
 		or status == ConsentInformation.ConsentStatus.OBTAINED
@@ -370,7 +377,7 @@ static func consent_status_allows(status: int) -> bool:
 
 
 func _request_consent() -> void:
-	if _consent_busy:
+	if _consent_busy or _privacy_form_busy:
 		return
 	if not Engine.has_singleton("PoingGodotAdMobConsentInformation"):
 		_log("consent plugin is missing. Ads will not be requested.")
@@ -391,24 +398,31 @@ func _on_consent_success() -> void:
 	var info := UserMessagingPlatform.consent_information
 	var form_available := info.get_is_consent_form_available()
 	var status := int(info.get_consent_status())
-	var present_form := TrackingPolicy.should_present_ump_form(form_available, _ump_form_presented)
-	_log("consent updated. ump_status=%s idfa_form_available=%s form_presented=%s tracking=%s" % [ump_status_name(status), form_available, _ump_form_presented, TrackingPolicy.status_name(_tracking_status)])
+	var consent_required := status == ConsentInformation.ConsentStatus.REQUIRED
+	# A finished form from an earlier launch must not block a later Google renewal.
+	if not consent_required:
+		_ump_form_presented = false
+	var present_form := TrackingPolicy.should_present_ump_form(status, form_available, _ump_form_presented)
+	_log("consent updated. ump_status=%s form_available=%s form_required=%s form_presented=%s can_request=%s tracking=%s" % [
+		ump_status_name(status),
+		form_available,
+		consent_required,
+		_ump_form_presented,
+		_consent_allows_request(),
+		TrackingPolicy.status_name(_tracking_status),
+	])
+	# The plugin has no loadAndShowConsentFormIfRequired binding. This is the
+	# same condition: present only when the refreshed status is required.
+	# Form availability alone does not show the form again.
 	# UMP 3.1.0 calls Apple's tracking request only while presenting a published
-	# IDFA explainer, and only while the system status is not determined. A
-	# GDPR form, the privacy-options form, or a missing explainer is not that
-	# request. Players outside GDPR can still have a form available while
-	# consent status is not required.
+	# IDFA explainer, and only while the system status is not determined.
 	if present_form:
 		# The ATT answer is recorded before the rewarded request. Declining
 		# tracking still allows a non-personalized ad after the form closes.
-		_log("loading consent form before the rewarded request")
+		_log("loading required consent form before the rewarded request")
 		UserMessagingPlatform.load_consent_form(_on_consent_form_loaded, _on_consent_form_failed)
-		if not consent_status_allows(status):
+		if not _consent_allows_request():
 			_note_offer_phase()
-		return
-	if consent_status_allows(status):
-		_consent_busy = false
-		_apply_consent_gate()
 		return
 	_consent_busy = false
 	_apply_consent_gate()
@@ -424,12 +438,14 @@ func _on_consent_failure(error: FormError) -> void:
 
 
 func _on_consent_form_loaded(form: ConsentForm) -> void:
-	if not TrackingPolicy.should_present_ump_form(true, _ump_form_presented):
+	var status := int(UserMessagingPlatform.consent_information.get_consent_status())
+	var form_available := UserMessagingPlatform.consent_information.get_is_consent_form_available()
+	if not TrackingPolicy.should_present_ump_form(status, form_available, _ump_form_presented):
 		_consent_busy = false
 		_apply_consent_gate()
 		return
 	_ump_form_presented = true
-	_log("consent form presented. idfa_form_available=true")
+	_log("consent form presented. ump_status=%s" % ump_status_name(status))
 	_note_offer_phase()
 	form.show(_on_consent_form_dismissed)
 
@@ -443,6 +459,9 @@ func _on_consent_form_failed(error: FormError) -> void:
 
 func _on_consent_form_dismissed(error: FormError) -> void:
 	_consent_busy = false
+	# The form is closed. A later update may present it again only if Google
+	# still reports consent required.
+	_ump_form_presented = false
 	if error != null:
 		_log("consent form dismissed with error: %s" % describe_form_error(error))
 		_tracking_status = TrackingPolicy.Status.UNAVAILABLE
@@ -454,6 +473,7 @@ func _on_consent_form_dismissed(error: FormError) -> void:
 
 
 func _on_privacy_options_dismissed(error: FormError) -> void:
+	_privacy_form_busy = false
 	if error != null:
 		_log("privacy options dismissed with error: %s" % error.message)
 	# The preloaded request was built with the previous consent and GPP values.
@@ -476,8 +496,25 @@ func _drop_preloaded_rewarded(reason: String) -> void:
 func _consent_allows_request() -> bool:
 	if not Engine.has_singleton("PoingGodotAdMobConsentInformation"):
 		return false
+	var native = _native_can_request_ads()
+	if native != null:
+		return bool(native)
 	var info := UserMessagingPlatform.consent_information
 	return consent_status_allows(int(info.get_consent_status()))
+
+
+func _native_can_request_ads() -> Variant:
+	# Prefer the native property when a future plugin build exposes it.
+	var plugin := Engine.get_singleton("PoingGodotAdMobConsentInformation")
+	if plugin == null:
+		return null
+	if plugin.has_method("can_request_ads"):
+		return bool(plugin.call("can_request_ads"))
+	if plugin.has_method("get_can_request_ads"):
+		return bool(plugin.call("get_can_request_ads"))
+	if plugin.has_method("canRequestAds"):
+		return bool(plugin.call("canRequestAds"))
+	return null
 
 
 func _refresh_privacy_options() -> void:

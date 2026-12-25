@@ -196,8 +196,11 @@ var _status_gen := 0
 var _daily_net_retry_msec := 0
 var _daily_needs_session := false
 var _daily_fish: Array[TextureRect] = []
+var _daily_fish_id := "fish_blue"
 var _daily_fish_color: Texture2D
 var _daily_fish_gray_tex: Texture2D
+var _daily_fish_gray_material: ShaderMaterial
+var _daily_status_history: PackedStringArray = PackedStringArray()
 
 
 func _ready() -> void:
@@ -757,7 +760,23 @@ func _open_settings() -> void:
 			preload("res://scenes/menu/ad_diagnostics_panel.gd").open_on(self)
 		)
 		prompt.add_child(diagnostics)
-
+	if preload("res://scripts/daily_status_report.gd").enabled():
+		var daily_report := Button.new()
+		daily_report.name = "DailyStatusButton"
+		daily_report.text = "DAILY STATUS"
+		daily_report.focus_mode = Control.FOCUS_NONE
+		var report_screen := RR.screen_size()
+		var report_insets := RR.display_insets(report_screen)
+		var report_y := report_screen.y - report_insets.w - 64.0
+		if preload("res://scenes/menu/ad_diagnostics_panel.gd").offered():
+			report_y -= 52.0
+		daily_report.position = Vector2(report_insets.x + 24.0, report_y)
+		daily_report.size = Vector2(220.0, 44.0)
+		daily_report.pressed.connect(func() -> void:
+			preload("res://scenes/menu/daily_status_report_panel.gd").open_on(self)
+		)
+		prompt.add_child(daily_report)
+	
 
 func _close_settings() -> void:
 	var settings := _live_overlay("SettingsOverlay")
@@ -2269,7 +2288,9 @@ func _layout_daily_fish() -> void:
 				fish_id = picked
 		tex = sprites.tex(fish_id)
 		if tex == null:
+			fish_id = "fish_blue"
 			tex = sprites.tex("fish_blue")
+		_daily_fish_id = fish_id
 	var plate := Rect2(_mode_origin, Vector2(MODE_W, MODE_H) * _mode_scale)
 	var placed := daily_fish_screen_rects(plate)
 	if tex:
@@ -2285,33 +2306,64 @@ func _layout_daily_fish() -> void:
 
 
 func _remember_fish_color(tex: Texture2D) -> void:
-	if tex == null or tex == _daily_fish_color:
+	if tex == null:
+		return
+	if tex == _daily_fish_color and _daily_fish_gray_tex != null:
 		return
 	_daily_fish_color = tex
+	var asset := _gray_fish_asset(_daily_fish_id)
+	if asset != null and asset.get_width() == tex.get_width() and asset.get_height() == tex.get_height() and not _texture_has_color(asset):
+		_daily_fish_gray_tex = asset
+		return
 	_daily_fish_gray_tex = _grayscale_copy(tex)
 
 
-func _grayscale_copy(tex: Texture2D) -> Texture2D:
+func _gray_fish_asset(fish_id: String) -> Texture2D:
+	var clean := fish_id.strip_edges()
+	if clean == "":
+		return null
+	var path := "res://assets/sprites/daily_gray/%s.png" % clean
+	if not ResourceLoader.exists(path):
+		return null
+	return load(path)
+
+
+func _readable_image(tex: Texture2D) -> Image:
+	if tex == null:
+		return null
 	var img := tex.get_image()
 	if img == null:
 		return null
 	img = img.duplicate()
+	if img.is_compressed() and img.decompress() != OK:
+		return null
 	if img.get_format() != Image.FORMAT_RGBA8:
 		img.convert(Image.FORMAT_RGBA8)
+	if img.is_compressed() or img.get_format() != Image.FORMAT_RGBA8:
+		return null
+	return img
+
+
+func _grayscale_copy(tex: Texture2D) -> Texture2D:
+	var img := _readable_image(tex)
+	if img == null:
+		return null
 	for y in img.get_height():
 		for x in img.get_width():
 			var px := img.get_pixel(x, y)
 			var g := px.r * 0.299 + px.g * 0.587 + px.b * 0.114
 			img.set_pixel(x, y, Color(g, g, g, px.a))
-	return ImageTexture.create_from_image(img)
+	var gray := ImageTexture.create_from_image(img)
+	if gray == null or _texture_has_color(gray):
+		return null
+	return gray
 
 
 func _texture_has_color(tex: Texture2D) -> bool:
-	if tex == null:
-		return false
-	var img := tex.get_image()
+	var img := _readable_image(tex)
 	if img == null:
-		return false
+		# An unreadable texture cannot be confirmed gray.
+		return tex != null
 	var step_x := maxi(1, int(img.get_width() / 8.0))
 	var step_y := maxi(1, int(img.get_height() / 8.0))
 	for y in range(0, img.get_height(), step_y):
@@ -2324,6 +2376,16 @@ func _texture_has_color(tex: Texture2D) -> bool:
 			if hi - lo > 0.08:
 				return true
 	return false
+
+
+func _daily_gray_material() -> ShaderMaterial:
+	if _daily_fish_gray_material != null:
+		return _daily_fish_gray_material
+	var shader := Shader.new()
+	shader.code = DAILY_FISH_SHADER
+	_daily_fish_gray_material = ShaderMaterial.new()
+	_daily_fish_gray_material.shader = shader
+	return _daily_fish_gray_material
 
 
 # A launched game reports Engine.is_editor_hint() false. The editor binary
@@ -3060,7 +3122,11 @@ func _repaint_attempt_fish() -> void:
 		elif _daily_fish_gray_tex != null:
 			icon.texture = _daily_fish_gray_tex
 		elif _daily_fish_color != null:
+			# Keep the spent fish visibly gray even if the gray texture is missing.
 			icon.texture = _daily_fish_color
+			icon.material = _daily_gray_material()
+		else:
+			icon.visible = false
 		_log_fish_icon(i, shown, lit, icon)
 	_log_fish_count(shown)
 	_note_fish_paint(shown)
@@ -3080,6 +3146,81 @@ func _note_fish_paint(shown: int) -> void:
 	if _daily_paint_sig != "" and sig != _daily_paint_sig and _daily_paint_reason == "layout":
 		print("[daily_lives] overwrite previous=%s next=%s reason=layout" % [_daily_paint_sig, sig])
 	_daily_paint_sig = sig
+
+
+func _note_daily_status_history(status: Dictionary) -> void:
+	var line := "ok=%s error=%s used=%s remaining=%s challenge=%s lives=%s" % [
+		str(bool(status.get("ok", false))),
+		str(status.get("error", "")),
+		str(status.get("attempts_used", "absent")),
+		str(status.get("attempts_remaining", "absent")),
+		str(status.get("challenge_id", "")),
+		str(_daily_lives),
+	]
+	_daily_status_history.append(line)
+	while _daily_status_history.size() > 8:
+		_daily_status_history.remove_at(0)
+
+
+func daily_status_report_text() -> String:
+	var player := str(GameSession.player_id).strip_edges()
+	var prefix := "none"
+	if player.length() >= 8:
+		prefix = player.substr(0, 8)
+	elif player != "":
+		prefix = player
+	var status := _last_daily_status
+	var challenge := str(status.get("challenge_id", ""))
+	if challenge == "":
+		var course: Variant = status.get("course", {})
+		if typeof(course) == TYPE_DICTIONARY:
+			challenge = str(course.get("challenge_id", ""))
+	if challenge == "":
+		challenge = str(GameSession.daily_attempt_challenge)
+	var rpc := "none"
+	if not status.is_empty():
+		rpc = "ok" if bool(status.get("ok", false)) else "error"
+	var lines: PackedStringArray = PackedStringArray()
+	lines.append("Daily status report")
+	lines.append("player_prefix=%s" % prefix)
+	lines.append("challenge_id=%s" % (challenge if challenge != "" else "none"))
+	lines.append("rpc=%s" % rpc)
+	lines.append("rpc_error=%s" % str(status.get("error", "")))
+	lines.append("server_attempts_used=%s" % str(status.get("attempts_used", "absent")))
+	lines.append("server_attempts_remaining=%s" % str(status.get("attempts_remaining", "absent")))
+	lines.append("cached_attempts_used=%s" % str(GameSession.daily_attempt_used))
+	lines.append("cached_challenge_id=%s" % str(GameSession.daily_attempt_challenge))
+	lines.append("ui_lives=%s" % str(_daily_lives))
+	lines.append("display_lives=%s" % str(_fish_display_lives()))
+	for i in _daily_fish.size():
+		var icon: TextureRect = _daily_fish[i]
+		var tex: Texture2D = icon.texture
+		var path := "none"
+		if tex != null:
+			path = tex.resource_path
+			if path == "":
+				path = "runtime"
+		var colored := tex != null and _texture_has_color(tex)
+		var shader_on := icon.material != null
+		var gray_state := "missing"
+		if tex != null:
+			gray_state = "colored" if colored else "gray"
+		if shader_on:
+			gray_state = "shader"
+		lines.append("fish_%d texture=%s grayscale=%s colored_pixels=%s shader=%s" % [
+			i + 1,
+			path,
+			gray_state,
+			str(colored),
+			str(shader_on),
+		])
+	lines.append("refresh_history:")
+	if _daily_status_history.is_empty():
+		lines.append("none")
+	else:
+		for entry in _daily_status_history:
+			lines.append(entry)
+	return "\n".join(lines)
 
 
 func _log_daily_lives(reason: String) -> void:
@@ -3138,7 +3279,7 @@ func _log_fish_icon(index: int, remaining: int, lit: bool, icon: TextureRect) ->
 	var shader_name := ""
 	if icon.material is ShaderMaterial:
 		var mat := icon.material as ShaderMaterial
-		shader_name = mat.shader.resource_path if mat.shader != null else "shader"
+		shader_name = mat.shader.resource_path if mat.shader != null and mat.shader.resource_path != "" else "shader"
 	var expected := "loading"
 	if remaining >= 0:
 		expected = "available" if lit else "consumed"
@@ -3632,6 +3773,7 @@ func _commit_daily_lives(lives: int) -> void:
 
 
 func _fail_daily_status(status: Dictionary) -> void:
+	_note_daily_status_history(status)
 	_status_busy = false
 	_daily_checking = false
 	_hold_daily_until_status()
@@ -3693,6 +3835,7 @@ func _finish_daily_status(status: Dictionary, generation: int) -> void:
 		_apply_daily_test_override()
 	if _editor_daily_test_active():
 		_apply_editor_daily_test_presentation()
+	_note_daily_status_history(status)
 	_log_daily_authority(status, merged, true)
 	_log_button_disable_state(status)
 	print("[daily] status_ui status=%d ok=%s attempted=%s error=%s button_disabled=%s test_mode=%s editor_local=%s" % [

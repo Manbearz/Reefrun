@@ -595,18 +595,27 @@ func _test_platforms() -> void:
 
 func _test_att_policy(mobile_source: String) -> void:
 	var Att := preload("res://scripts/ads/att_authorization.gd")
-	_check("att_first_launch_presents_form", Att.next_step(true, false, false, Att.Status.NOT_DETERMINED) == "present_form" and not Att.idfa_allowed(Att.Status.NOT_DETERMINED))
-	_check("att_allow_requests_ad_with_idfa", Att.next_step(false, true, true, Att.Status.AUTHORIZED) == "request_ad" and Att.idfa_allowed(Att.Status.AUTHORIZED))
-	_check("att_deny_still_requests_nontracking_ad", Att.next_step(false, true, true, Att.Status.DENIED) == "request_ad" and not Att.idfa_allowed(Att.Status.DENIED) and Att.ads_allowed(true, Att.Status.RESTRICTED))
-	_check("att_already_determined_does_not_repeat", Att.next_step(false, false, true, Att.Status.DENIED) == "request_ad" and Att.next_step(true, true, true, Att.Status.AUTHORIZED) == "request_ad")
-	_check("ump_required_presents_form_before_ads", Att.next_step(true, false, false, Att.Status.NOT_DETERMINED) == "present_form")
-	_check("ump_not_required_requests_ad", Att.next_step(false, false, true, Att.Status.UNAVAILABLE) == "request_ad" and not Att.idfa_allowed(Att.Status.UNAVAILABLE))
-	_check("ump_denied_holds_ads", Att.next_step(false, false, false, Att.Status.DENIED) == "hold_ads" and Att.next_step(false, true, false, Att.Status.AUTHORIZED) == "hold_ads")
-	_check("consent_update_failure_is_not_authorization", Att.next_step(false, false, false, Att.Status.UNAVAILABLE) == "hold_ads" and not Att.idfa_allowed(Att.Status.UNAVAILABLE) and Att.next_step(false, false, true, Att.Status.UNAVAILABLE) == "request_ad")
-	_check("resume_does_not_repeat_form", Att.next_step(true, true, true, Att.Status.NOT_DETERMINED) == "request_ad")
+	const UMP_UNKNOWN := 0
+	const UMP_NOT_REQUIRED := 1
+	const UMP_REQUIRED := 2
+	const UMP_OBTAINED := 3
+	_check("first_launch_consent_required_presents_form", Att.next_step(UMP_REQUIRED, true, false, false, Att.Status.NOT_DETERMINED) == "present_form" and not Att.idfa_allowed(Att.Status.NOT_DETERMINED))
+	_check("cold_launch_consent_obtained_is_silent", Att.next_step(UMP_OBTAINED, true, false, true, Att.Status.DENIED) == "request_ad" and not Att.should_present_ump_form(UMP_OBTAINED, true, false))
+	_check("consent_not_required_is_silent", Att.next_step(UMP_NOT_REQUIRED, true, false, true, Att.Status.UNAVAILABLE) == "request_ad" and not Att.should_present_ump_form(UMP_NOT_REQUIRED, true, false))
+	_check("consent_renewal_presents_form", Att.next_step(UMP_REQUIRED, true, false, false, Att.Status.AUTHORIZED) == "present_form")
+	_check("tracking_denied_does_not_repeat_form", Att.next_step(UMP_OBTAINED, true, false, true, Att.Status.DENIED) == "request_ad" and Att.ads_allowed(true, Att.Status.DENIED) and not Att.idfa_allowed(Att.Status.DENIED))
+	_check("att_allow_requests_ad_with_idfa", Att.next_step(UMP_OBTAINED, true, false, true, Att.Status.AUTHORIZED) == "request_ad" and Att.idfa_allowed(Att.Status.AUTHORIZED))
+	_check("ump_denied_holds_ads", Att.next_step(UMP_REQUIRED, false, false, false, Att.Status.DENIED) == "hold_ads" and Att.next_step(UMP_UNKNOWN, false, false, false, Att.Status.AUTHORIZED) == "hold_ads")
+	_check("consent_update_failure_is_not_authorization", Att.next_step(UMP_UNKNOWN, false, false, false, Att.Status.UNAVAILABLE) == "hold_ads" and not Att.idfa_allowed(Att.Status.UNAVAILABLE) and Att.next_step(UMP_OBTAINED, true, false, true, Att.Status.UNAVAILABLE) == "request_ad")
+	_check("resume_does_not_repeat_obtained_form", Att.next_step(UMP_OBTAINED, true, false, true, Att.Status.NOT_DETERMINED) == "request_ad" and Att.next_step(UMP_REQUIRED, true, true, false, Att.Status.NOT_DETERMINED) == "hold_ads")
+	_check("form_available_alone_does_not_present", not Att.should_present_ump_form(UMP_OBTAINED, true, false) and not Att.should_present_ump_form(UMP_NOT_REQUIRED, true, false) and not Att.should_present_ump_form(UMP_REQUIRED, false, false))
 	_check("att_status_names", Att.status_name(Att.Status.NOT_DETERMINED) == "not_determined" and Att.status_name(Att.Status.AUTHORIZED) == "authorized" and Att.status_name(Att.Status.DENIED) == "denied" and Att.status_name(Att.Status.RESTRICTED) == "restricted" and Att.status_name(99) == "unavailable")
-	var loaded := mobile_source.substr(mobile_source.find("func _on_consent_form_loaded"), 420)
-	_check("ump_form_is_not_limited_to_gdpr_required", mobile_source.contains("should_present_ump_form") and mobile_source.contains("NOTIFICATION_APPLICATION_RESUMED") and not loaded.contains("ConsentStatus.REQUIRED"))
+	var loaded := mobile_source.substr(mobile_source.find("func _on_consent_form_loaded"), 520)
+	_check("ump_form_presents_only_when_required", mobile_source.contains("ConsentStatus.REQUIRED") and mobile_source.contains("loading required consent form before the rewarded request") and mobile_source.contains("NOTIFICATION_APPLICATION_RESUMED") and loaded.contains("should_present_ump_form") and not mobile_source.contains("should_present_ump_form(form_available, _ump_form_presented)"))
+	_check("consent_requests_do_not_overlap", mobile_source.contains("if _consent_busy or _privacy_form_busy:") and mobile_source.contains("_privacy_form_busy or _showing") and mobile_source.contains("privacy choices ignored while a consent form is already open"))
+	_check("manual_privacy_choices_remain", mobile_source.contains("func show_privacy_options") and mobile_source.contains("show_privacy_options_form") and mobile_source.contains("PrivacyOptionsRequirementStatus.REQUIRED"))
+	_check("rewarded_init_after_valid_consent", MobileScript.consent_status_allows(UMP_OBTAINED) and MobileScript.consent_status_allows(UMP_NOT_REQUIRED) and not MobileScript.consent_status_allows(UMP_REQUIRED) and mobile_source.contains("_apply_consent_gate()") and mobile_source.contains("func _start_sdk"))
+	_check("production_consent_is_not_reset_on_launch", mobile_source.find("consent_information.reset()") == mobile_source.rfind("consent_information.reset()") and mobile_source.find("consent_information.reset()") > mobile_source.find("func configure_diagnostic_consent"))
 	_check("ump_form_does_not_grant_att", not mobile_source.contains("Status.AUTHORIZED") and mobile_source.contains("The form result is UMP consent, not Apple's tracking decision.") and not Att.idfa_allowed(Att.Status.UNAVAILABLE) and not Att.idfa_allowed(Att.Status.NOT_DETERMINED))
 	var Mobile := preload("res://scripts/ads/mobile_rewarded_ads.gd")
 	_check("offer_while_form_pending", Mobile.classify_offer(true, true, false, false, true, true, false, 0, true) == "loading")
