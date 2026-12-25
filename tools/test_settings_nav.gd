@@ -29,6 +29,9 @@ func _run() -> void:
 		hold.visible = false
 		hold.free()
 	failed += _check("production_hides_diagnostics", _production_quiet(menu))
+	failed += _check("production_hides_mission_diagnostics", _production_mission_gate())
+	failed += _check("editor_keeps_mission_diagnostics", _editor_mission_panel(menu))
+	failed += _check("player_missions_remain", _player_missions(menu))
 	failed += _check("home_has_cog_only", _cog(menu))
 	failed += _check("iphone13_safe_cog", _iphone_cog(menu))
 	failed += _check("settings_account_round_trip", _account_round_trip(menu, session))
@@ -62,7 +65,67 @@ func _production_quiet(menu) -> bool:
 		var script = child.get_script()
 		if script != null and str(script.resource_path).ends_with("consent_debug_panel.gd"):
 			return false
-	return _home_button(menu, "SettingsButton") != null
+	return _home_button(menu, "SettingsButton") != null and _production_developer_gates()
+
+
+func _production_mission_gate() -> bool:
+	var diag = FileAccess.get_file_as_string("res://scripts/mission_diagnostics.gd")
+	var menu = FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
+	var enabled_at = diag.find("static func enabled()")
+	var enabled_fn = diag.substr(enabled_at, 220) if enabled_at >= 0 else ""
+	return (
+		enabled_at >= 0
+		and enabled_fn.find("EventLab.allowed()") >= 0
+		and diag.find("TESTFLIGHT_PANEL") < 0
+		and diag.find("StoreKit/receipt") < 0
+		and diag.find("sandboxReceipt") < 0
+		and menu.find("if not MissionDiagScript.enabled() or _mission_diag_row != null:") >= 0
+		and menu.find('panel.name = "MissionDiagnostics"') >= 0
+	)
+
+
+func _production_developer_gates() -> bool:
+	var menu = FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
+	var game = FileAccess.get_file_as_string("res://scenes/game/game.gd")
+	var lab = FileAccess.get_file_as_string("res://scripts/events/event_lab.gd")
+	var ads = FileAccess.get_file_as_string("res://scenes/menu/ad_diagnostics_panel.gd")
+	var consent = FileAccess.get_file_as_string("res://scenes/menu/consent_debug_panel.gd")
+	var speed = FileAccess.get_file_as_string("res://scripts/swim_speed_probe.gd")
+	var session = FileAccess.get_file_as_string("res://autoload/game_session.gd")
+	var dive = FileAccess.get_file_as_string("res://scripts/deep_dive/dive_test_mode.gd")
+	return (
+		lab.find("return str(config.monetization_mode()) == \"diagnostic\"") >= 0
+		and lab.find("return OS.has_feature(\"editor\") and not OS.has_feature(\"template\")") >= 0
+		and ads.find("return AdConfig.monetization_mode() == \"diagnostic\"") >= 0
+		and consent.find("AdConfig.monetization_mode() != \"diagnostic\"") >= 0
+		and speed.find("AdConfig.monetization_mode() == \"diagnostic\"") >= 0
+		and session.find("return str(config.monetization_mode()) == \"diagnostic\"") >= 0
+		and dive.find("return OS.has_feature(\"editor\") and not OS.has_feature(\"template\")") >= 0
+		and menu.find("if not EventLab.allowed() or _event_test_row != null:") >= 0
+		and menu.find("if not _editor_daily_debug_allowed() or _modes == null:") >= 0
+		and menu.find("if AdConfig.monetization_mode() == \"diagnostic\":") >= 0
+		and game.find("if EventLab.offered_on_pause():") >= 0
+		and game.find("ad_diagnostics_panel.gd\").offered()") >= 0
+	)
+
+
+func _editor_mission_panel(menu) -> bool:
+	var diag = load("res://scripts/mission_diagnostics.gd")
+	return (
+		OS.has_feature("editor")
+		and not OS.has_feature("template")
+		and bool(diag.enabled())
+		and menu.find_child("MissionDiagnostics", true, false) != null
+	)
+
+
+func _player_missions(menu) -> bool:
+	var source = FileAccess.get_file_as_string("res://scenes/menu/main_menu.gd")
+	return (
+		source.find("_mission_button = _hotspot(MODE_MISSIONS, _open_missions") >= 0
+		and source.find("func _open_missions()") >= 0
+		and source.find("_open_missions") >= 0
+	)
 
 
 func _cog(menu) -> bool:

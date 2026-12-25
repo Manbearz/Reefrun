@@ -1,9 +1,8 @@
 extends RefCounted
 
-# TEMPORARY mission tracking diagnostics for development and TestFlight.
-# Set TESTFLIGHT_PANEL to false before any App Store submission.
-# Read only: it records what the mission pipeline does and changes nothing.
-const TESTFLIGHT_PANEL := true
+# Mission tracking diagnostics for the editor and diagnostic builds.
+# Production exports leave this off. Read only: it records what the mission
+# pipeline does and changes nothing.
 
 const BEST_RULES := ["pipes_best", "survive_best", "dives_best", "obstacles_best", "events_run_kinds"]
 const KIND_RULES := {
@@ -116,12 +115,8 @@ static func ghost_lines() -> String:
 
 static func enabled() -> bool:
 	if _enabled < 0:
-		var on := EventLab.allowed()
-		if not on and TESTFLIGHT_PANEL and OS.has_feature("ios"):
-			# TestFlight carries a sandbox receipt. A store install carries "receipt".
-			var container := OS.get_user_data_dir().get_base_dir()
-			on = not FileAccess.file_exists(container.path_join("StoreKit/receipt"))
-		_enabled = 1 if on else 0
+		# Same gate as the other developer menus: editor, or a diagnostic export.
+		_enabled = 1 if EventLab.allowed() else 0
 	return _enabled == 1
 
 

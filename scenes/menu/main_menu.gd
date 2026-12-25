@@ -2508,8 +2508,8 @@ func _layout_event_tests() -> void:
 	_event_test_row.size = Vector2(width, height)
 
 
-# Temporary mission tracking readout (scripts/mission_diagnostics.gd). It joins
-# the collapsible diagnostics, and is the only section on a TestFlight phone.
+# Mission tracking readout (scripts/mission_diagnostics.gd). It joins the
+# collapsible diagnostics in the editor and in diagnostic builds.
 func _build_mission_diagnostics() -> void:
 	if not MissionDiagScript.enabled() or _mission_diag_row != null:
 		return
