@@ -35,8 +35,6 @@ def check_source(platform: str, mode: str) -> tuple[str, str]:
         fail("Pass --platform ios or --platform android. One mode no longer applies to both stores.")
     if mode not in ("test", "production", "diagnostic"):
         fail(f"Unsupported ad mode {mode!r}. Use test, production, or diagnostic.")
-    if mode == "diagnostic" and platform != "ios":
-        fail("Diagnostic mode is an iOS TestFlight selection. Android stays on its own mode.")
     build = (ROOT / "scripts/ads/ad_build_mode.gd").read_text(encoding="utf-8")
     ads = (ROOT / "scripts/ads/ad_config.gd").read_text(encoding="utf-8")
     project = (ROOT / "project.godot").read_text(encoding="utf-8")
@@ -44,8 +42,8 @@ def check_source(platform: str, mode: str) -> tuple[str, str]:
     android_mode = const_string(build, "ANDROID_MODE")
     ios_marker = const_string(build, "IOS_OUTPUT_MARKER")
     android_marker = const_string(build, "ANDROID_OUTPUT_MARKER")
-    if ios_mode not in ("test", "production", "diagnostic") or android_mode not in ("test", "production"):
-        fail("IOS_MODE must be test, production, or diagnostic. ANDROID_MODE must be test or production.")
+    if ios_mode not in ("test", "production", "diagnostic") or android_mode not in ("test", "production", "diagnostic"):
+        fail("IOS_MODE and ANDROID_MODE must be test, production, or diagnostic.")
     if ios_marker != f"REEFRUN_IOS_AD_MODE={ios_mode}":
         fail(f"IOS_OUTPUT_MARKER is {ios_marker!r}.")
     if android_marker != f"REEFRUN_ANDROID_AD_MODE={android_mode}":
@@ -90,7 +88,7 @@ def check_source(platform: str, mode: str) -> tuple[str, str]:
         selected = IOS_LIVE_UNIT
     elif platform == "ios" and packed in ("test", "diagnostic"):
         selected = IOS_TEST_UNIT
-    elif platform == "android" and packed == "test":
+    elif platform == "android" and packed in ("test", "diagnostic"):
         selected = ANDROID_TEST_UNIT
     elif platform == "android" and packed == "production":
         selected = ANDROID_LIVE_UNIT
@@ -102,6 +100,13 @@ def check_source(platform: str, mode: str) -> tuple[str, str]:
             f"Production unit {IOS_LIVE_UNIT} remains configured and is not requested."
         )
         check_diagnostic_cannot_release()
+    if platform == "android" and packed == "diagnostic":
+        if ANDROID_LIVE_UNIT not in ads:
+            fail("Diagnostic mode removed the production Android rewarded unit from ad_config.gd.")
+        print(
+            "Diagnostic Android mode selects Google's official rewarded test unit. "
+            f"Production unit {ANDROID_LIVE_UNIT} remains configured and is not requested."
+        )
     print(
         f"{platform} ad mode is {packed}. Android mode is {android_mode}. "
         f"iOS mode is {ios_mode}. Selected rewarded unit is {selected}."
@@ -153,6 +158,7 @@ def forbidden_markers(marker: str) -> list[str]:
     android = (
         "REEFRUN_ANDROID_AD_MODE=test",
         "REEFRUN_ANDROID_AD_MODE=production",
+        "REEFRUN_ANDROID_AD_MODE=diagnostic",
     )
     if marker in ios:
         return [item for item in ios if item != marker]
@@ -165,7 +171,8 @@ def check_packages(paths: list[str], marker: str, unit: str) -> None:
     blocked = forbidden_markers(marker)
     marker_bytes = marker.encode("utf-8")
     unit_bytes = unit.encode("utf-8")
-    production_bytes = IOS_LIVE_UNIT.encode("utf-8")
+    production_unit = ANDROID_LIVE_UNIT if marker.startswith("REEFRUN_ANDROID_AD_MODE=") else IOS_LIVE_UNIT
+    production_bytes = production_unit.encode("utf-8")
     saw_marker = False
     saw_unit = False
     saw_production_constant = False
@@ -199,7 +206,7 @@ def check_packages(paths: list[str], marker: str, unit: str) -> None:
     if marker.endswith("=diagnostic") and parsed_pack and not saw_production_constant:
         fail("The diagnostic export dropped the production rewarded unit constant.")
     if marker.endswith("=diagnostic") and saw_production_constant:
-        print(f"Production unit {IOS_LIVE_UNIT} is still in the export and is not the selected unit.")
+        print(f"Production unit {production_unit} is still in the export and is not the selected unit.")
     if not parsed_pack:
         fail("No Godot pack could be read from the exported package.")
 

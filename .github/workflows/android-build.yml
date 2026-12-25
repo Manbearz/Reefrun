@@ -13,12 +13,13 @@ on:
         type: boolean
         default: false
       ad_mode:
-        description: Android rewarded ads. test is the default and matches ANDROID_MODE. production is refused while ANDROID_MODE is test. The iOS mode does not change this.
+        description: Android rewarded ads. test is the default and matches the committed ANDROID_MODE. diagnostic packs Google's test unit and the layout 7 Daily test menu for this APK only. production is refused while ANDROID_MODE is test. The iOS mode does not change this.
         required: true
         type: choice
         default: test
         options:
           - test
+          - diagnostic
           - production
 
 permissions:
@@ -53,8 +54,24 @@ jobs:
       - name: Check out the project
         uses: actions/checkout@v4
 
-      - name: Check the rewarded ad mode
-        run: python3 tools/check_ad_build_mode.py --platform android --mode "${AD_MODE:-test}"
+      - name: Check the committed rewarded ad mode
+        run: |
+          set -euo pipefail
+          if [ "${AD_MODE:-test}" = "diagnostic" ]; then
+            python3 tools/check_ad_build_mode.py --platform android --mode test
+          else
+            python3 tools/check_ad_build_mode.py --platform android --mode "${AD_MODE:-test}"
+          fi
+
+      - name: Pack diagnostic mode for this APK only
+        if: ${{ inputs.ad_mode == 'diagnostic' }}
+        run: |
+          set -euo pipefail
+          python3 tools/prepare_android_ad_diagnostic.py --confirm-demo-unit
+          python3 tools/check_ad_build_mode.py --platform android --mode diagnostic
+          echo "Selected ad mode=diagnostic."
+          echo "Selected rewarded unit=ca-app-pub-3940256099942544/5224354917."
+          echo "This checkout is an internal diagnostic APK only. Do not commit it or upload it to Google Play."
 
       - name: Refuse Google Play publishing
         if: ${{ inputs.publish_play }}
@@ -435,6 +452,28 @@ jobs:
           printf '%s\n' "$manifest" > "$RUNNER_TEMP/aab-manifest.txt"
           python3 -m pip install --disable-pip-version-check zstandard
           python3 tools/check_ad_build_mode.py --platform android --mode "${AD_MODE:-test}" --manifest-file "$RUNNER_TEMP/apk-manifest.txt" --manifest-file "$RUNNER_TEMP/aab-manifest.txt" --package build/Reefrun.apk --package build/Reefrun.aab
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs build/Reefrun.apk
+          if [ "${AD_MODE:-test}" = "diagnostic" ] && [ "${ANDROID_VERSION_CODE}" != "2" ]; then
+            echo "This diagnostic APK must use version code 2."
+            exit 1
+          fi
+          if [ "${AD_MODE:-test}" = "diagnostic" ]; then
+            python3 - <<'PY'
+          import pathlib
+          import sys
+          sys.path.insert(0, "tools")
+          import check_ad_build_mode as check
+          blob = pathlib.Path("build/Reefrun.apk").read_bytes()
+          scripts, packs = check.script_text(pathlib.Path("build/Reefrun.apk"), blob)
+          if packs < 1 or b"LAYOUT 7 DAILY TEST" not in scripts:
+              raise SystemExit("The diagnostic APK does not contain LAYOUT 7 DAILY TEST.")
+          if b"ca-app-pub-3940256099942544/5224354917" not in scripts:
+              raise SystemExit("The diagnostic APK does not contain Google's Android test rewarded unit.")
+          if b"ca-app-pub-5190108736982657/3355591884" not in scripts:
+              raise SystemExit("The diagnostic APK dropped the production Android rewarded unit constant.")
+          print("Diagnostic APK contains LAYOUT 7 DAILY TEST and Google's Android test rewarded unit.")
+          PY
+          fi
           if [ "${ANDROID_VERSION_CODE}" -le "${LAST_PUBLISHED_VERSION_CODE}" ]; then
             echo "Refusing to publish version code ${ANDROID_VERSION_CODE}. Play already has ${LAST_PUBLISHED_VERSION_CODE}."
             exit 1

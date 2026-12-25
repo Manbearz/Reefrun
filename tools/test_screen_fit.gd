@@ -107,7 +107,7 @@ func _preset() -> bool:
 		'exclude_filter="res://tools/*,tools/*,res://node_modules/*,node_modules/*"',
 		'keystore/release_password=""',
 		"screen/edge_to_edge=true",
-		"version/code=1",
+		"version/code=2",
 	]
 	for needle in needles:
 		if not android.contains(needle):
