@@ -2,6 +2,7 @@ extends Control
 
 const SpriteTextScript := preload("res://scripts/sprite_text.gd")
 const ButtonFeedbackScript := preload("res://scripts/button_feedback.gd")
+const NameFieldScript := preload("res://scenes/menu/name_field.gd")
 const DailyAttemptScript := preload("res://scripts/daily_attempt.gd")
 const DailyTestModeScript := preload("res://scripts/daily_test_mode.gd")
 const MenuPromptScript := preload("res://scripts/menu_prompt.gd")
@@ -69,7 +70,7 @@ var _score_press := Vector2.ZERO
 var _score_arrow_left_rect := Rect2()
 var _score_arrow_right_rect := Rect2()
 var _arrow_opaque: Dictionary = {}
-var _name_edit: LineEdit
+var _name_edit: NameFieldScript
 var _lobby_bg: TextureRect
 var _ground: TextureRect
 var _fish_icons: Array[TextureRect] = []
@@ -348,7 +349,11 @@ func _input(event: InputEvent) -> void:
 		if touch.pressed:
 			_on_menu_touch_press(touch.position)
 		else:
-			_on_menu_touch_release(touch.position)
+			_on_menu_touch_release(touch.position, touch.canceled)
+		return
+	if event is InputEventScreenDrag and _name_edit and _name_edit.is_touch_tracking():
+		_name_edit.touch_drag((event as InputEventScreenDrag).position)
+		_mark_input_handled()
 		return
 	if event is InputEventScreenDrag and _hat_pressing:
 		_move_hat_drag(_hat_local((event as InputEventScreenDrag).position))
@@ -382,16 +387,21 @@ func _on_menu_touch_press(pos: Vector2) -> void:
 		_begin_hat_drag(_hat_local(pos))
 		_mark_input_handled()
 		return
-	if _press_button_at(pos):
+	if _home.visible and _name_edit and _name_edit.touch_contains(pos):
+		_name_edit.touch_press(pos)
+		if _name_edit.has_focus():
+			GameSession.begin_virtual_keyboard_lock()
 		_mark_input_handled()
 		return
-	if _home.visible and _name_edit and _name_edit.is_visible_in_tree() and _name_edit.get_global_rect().has_point(pos):
-		_name_edit.grab_focus()
-		GameSession.begin_virtual_keyboard_lock()
+	if _press_button_at(pos):
 		_mark_input_handled()
 
 
-func _on_menu_touch_release(pos: Vector2) -> void:
+func _on_menu_touch_release(pos: Vector2, canceled := false) -> void:
+	if _name_edit and _name_edit.is_touch_tracking():
+		_name_edit.touch_release(pos, canceled or _modal_open())
+		_mark_input_handled()
+		return
 	if _modal_open():
 		_mark_input_handled()
 		return
@@ -511,7 +521,7 @@ func _build_home(card_size: Vector2) -> void:
 	var card := _overlay_card(Sprites.tex("main_menu_overlay"), card_size, _card_pos, true)
 	_home.add_child(card)
 	_follow_card(card)
-	_name_edit = LineEdit.new()
+	_name_edit = NameFieldScript.new()
 	_name_edit.text = GameSession.clamp_player_name(GameSession.player_name)
 	_name_edit.placeholder_text = "YOUR NAME..."
 	_name_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1784,8 +1794,10 @@ func _style_name(edit: LineEdit) -> void:
 	var well := StyleBoxFlat.new()
 	well.bg_color = Color(0.97, 0.99, 1.0, 1)
 	well.set_corner_radius_all(int(round(NAME_BOX.size.y * _card_scale * 0.42)))
-	well.content_margin_left = 10
-	well.content_margin_right = 10
+	# Equal margins keep the name centered and clear of the clear button.
+	var side := NAME_BOX.size.y * _card_scale
+	well.content_margin_left = side
+	well.content_margin_right = side
 	edit.add_theme_stylebox_override("normal", well)
 	edit.add_theme_stylebox_override("focus", well)
 	edit.add_theme_stylebox_override("read_only", well)

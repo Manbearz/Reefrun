@@ -255,9 +255,29 @@ func _lock_web_page_zoom() -> void:
 				el.style.setProperty('line-height', 'normal', 'important');
 				el.style.setProperty('transform', 'none', 'important');
 			}
+			// Godot sizes the canvas from window.innerHeight on every frame,
+			// so blocking the resize event alone does not hold the layout.
+			// Report the height from before the keyboard until it has closed.
+			var heldUntil = 0;
+			var heightProp = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+			function realHeight(){
+				return heightProp && heightProp.get ? heightProp.get.call(window) : document.documentElement.clientHeight;
+			}
+			function holdingHeight(){
+				if (Math.abs(window.innerWidth - layoutW) > 48) return false;
+				return locked || (performance.now() < heldUntil && realHeight() < layoutH);
+			}
+			if (heightProp && heightProp.get && heightProp.configurable) {
+				Object.defineProperty(window, 'innerHeight', {
+					configurable: true,
+					enumerable: true,
+					get: function(){ return holdingHeight() ? layoutH : realHeight(); }
+				});
+			}
 			function captureLayout(){
+				var h = window.innerHeight;
 				layoutW = window.innerWidth;
-				layoutH = window.innerHeight;
+				layoutH = h;
 			}
 			function applyCanvasLayout(){
 				var c = canvasEl();
@@ -281,6 +301,7 @@ func _lock_web_page_zoom() -> void:
 				if (!watchRaf) watchRaf = window.requestAnimationFrame(watch);
 			};
 			window.reefrunVkUnlock = function(){
+				if (locked) heldUntil = performance.now() + 1000;
 				locked = false;
 				if (watchRaf) {
 					window.cancelAnimationFrame(watchRaf);
