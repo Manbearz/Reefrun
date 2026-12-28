@@ -157,7 +157,15 @@ func _apply_content_scale(win: Window) -> void:
 	win.content_scale_size = Vector2i(int(RR.VIEW_W), int(RR.VIEW_H))
 	win.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
 	win.content_scale_stretch = Window.CONTENT_SCALE_STRETCH_FRACTIONAL
-	if _phone_web() or _editor_phone_preview():
+	if OS.has_feature("web"):
+		# A landscape browser is wider than the portrait reef. KEEP shows the
+		# whole playfield. A portrait browser keeps the phone rule and fills
+		# the width, including a tall phone page.
+		if win.size.x > win.size.y:
+			win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
+		else:
+			win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP_WIDTH
+	elif _phone_web() or _editor_phone_preview():
 		win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP_WIDTH
 	else:
 		win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP

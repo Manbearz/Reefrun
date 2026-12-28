@@ -208,7 +208,7 @@ func _ready() -> void:
 	set_process(true)
 	set_process_input(true)
 	_backdrop()
-	_card_scale = RR.VIEW_W / OVERLAY_W
+	_card_scale = _home_card_scale()
 	var card_size := Vector2(OVERLAY_W, OVERLAY_H) * _card_scale
 	var fish_strip := 210.0
 	_card_base_y = clampf((RR.VIEW_H - card_size.y - fish_strip) * 0.42, 10.0, 90.0)
@@ -250,6 +250,8 @@ func _ready() -> void:
 	_sync_menu_anchor()
 	if GameSession.has_signal("editor_daily_test_changed") and not GameSession.editor_daily_test_changed.is_connected(_on_editor_daily_test_changed):
 		GameSession.editor_daily_test_changed.connect(_on_editor_daily_test_changed)
+	if OS.has_feature("web") and not get_window().size_changed.is_connected(_sync_menu_anchor):
+		get_window().size_changed.connect(_sync_menu_anchor)
 	_announce_editor_daily_controls()
 	if _editor_daily_test_active():
 		# A return from a local test run builds a new menu. The life count is
@@ -599,7 +601,25 @@ func _fish_band_bottom() -> float:
 	return RR.screen_bottom() - RR.GROUND_H - 16.0
 
 
+func _desktop_web_layout() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	var window_size := get_window().size
+	if window_size.x > window_size.y:
+		return true
+	# Wix embeds the game in a portrait iframe even on desktop browsers.
+	# Keep touch devices on their existing portrait layout.
+	return bool(JavaScriptBridge.eval("window.matchMedia('(hover: hover) and (pointer: fine)').matches && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)"))
+
+
+func _home_card_scale() -> float:
+	# Reserve room below the painted controls for the score and both shops.
+	return 0.37 if _desktop_web_layout() else RR.VIEW_W / OVERLAY_W
+
+
 func _layout_fish_y(clip_h: float) -> float:
+	if _desktop_web_layout():
+		return _card_pos.y + SCORE_BOX.end.y * _card_scale + 38.0
 	var hs_bottom := _card_pos.y + (SCORE_BOX.position.y + SCORE_BOX.size.y) * _card_scale
 	var gap_top := hs_bottom + 6.0
 	var gap_bottom := _fish_band_bottom() - 6.0
@@ -615,12 +635,23 @@ func _hat_row_under_fish(hat_clip_h: float) -> float:
 	return minf(hat_y, bottom - hat_clip_h - 6.0)
 
 
-func _follow_card(node: CanvasItem) -> void:
+func _follow_card(node: Control) -> void:
+	node.set_meta("card_offset", (node.position - _card_pos) / _card_scale)
+	node.set_meta("card_size", node.size / _card_scale)
 	node.set_meta("card_dy", node.position.y - _card_pos.y)
 	_card_followers.append(node)
 
 
 func _apply_home_safe_top() -> void:
+	if OS.has_feature("web"):
+		_card_scale = _home_card_scale()
+		var card_size := Vector2(OVERLAY_W, OVERLAY_H) * _card_scale
+		_card_base_y = 4.0 if _desktop_web_layout() else clampf((RR.VIEW_H - card_size.y - 210.0) * 0.42, 10.0, 90.0)
+		_card_pos = Vector2((RR.VIEW_W - card_size.x) * 0.5, _card_base_y)
+		for node in _card_followers:
+			node.position.x = _card_pos.x + float(node.get_meta("card_offset").x) * _card_scale
+			node.size = Vector2(node.get_meta("card_size")) * _card_scale
+			node.set_meta("card_dy", float(node.get_meta("card_offset").y) * _card_scale)
 	var top := RR.display_insets(RR.screen_size()).y
 	_card_pos.y = maxf(_card_base_y, top)
 	for node in _card_followers:
@@ -887,7 +918,9 @@ func _build_fish_picker() -> void:
 	_fish_ring_off = _ring_style(Color(0.12, 0.42, 0.62, 0.0), 0, 18)
 	_fish_clip = Control.new()
 	_fish_clip.position = Vector2(pad, row_y)
-	_fish_clip.size = Vector2(RR.VIEW_W - pad * 2.0, clip_h)
+	# Keep the clip on whole fish. A wider clip cuts the next fish and its
+	# price against the screen edge, which is most obvious on a narrow page.
+	_fish_clip.size = Vector2(_whole_row_width(RR.VIEW_W - pad * 2.0, cell, gap), clip_h)
 	_fish_clip.mouse_filter = Control.MOUSE_FILTER_STOP
 	_fish_clip.clip_contents = true
 	_fish_clip.z_index = 30
@@ -948,14 +981,12 @@ func _build_fish_picker() -> void:
 		_fish_prices.append(price)
 		holder.add_child(price)
 		holder.move_child(ring, holder.get_child_count() - 1)
-	var stride := cell + gap
 	var focus_slot := 0
 	for n in _fish_order.size():
 		if _fish_order[n] == GameSession.fish_index:
 			focus_slot = n
 			break
-	var focus_center := 4.0 + float(focus_slot) * stride + cell * 0.5
-	_fish_scroll_x = clampf(focus_center - _fish_clip.size.x * 0.5, 0.0, _fish_max_scroll)
+	_fish_scroll_x = _scroll_to_show(focus_slot, cell, gap, _fish_clip.size.x, _fish_max_scroll, 0.0)
 	_apply_fish_scroll()
 	_refresh_fish_pick()
 
@@ -976,7 +1007,7 @@ func _build_hat_picker() -> void:
 	_hat_ring_off = _ring_style(Color(0, 0, 0, 0), 0, 14, false)
 	_hat_clip = Control.new()
 	_hat_clip.position = Vector2(pad + wallet_w + 6.0, row_y)
-	_hat_clip.size = Vector2(RR.VIEW_W - pad * 2.0 - wallet_w - 6.0, clip_h)
+	_hat_clip.size = Vector2(_whole_row_width(RR.VIEW_W - pad * 2.0 - wallet_w - 6.0, cell, gap), clip_h)
 	_hat_clip.mouse_filter = Control.MOUSE_FILTER_STOP
 	_hat_clip.clip_contents = true
 	_hat_clip.z_index = 40
@@ -1041,6 +1072,48 @@ func _build_hat_picker() -> void:
 		holder.add_child(price)
 		holder.move_child(ring, holder.get_child_count() - 1)
 	_refresh_hat_pick()
+
+
+func _whole_row_width(avail: float, cell: float, gap: float) -> float:
+	var stride := cell + gap
+	var lead := 4.0
+	if stride <= 0.0 or avail <= lead:
+		return avail
+	var fit := int(floor((avail - lead + gap) / stride))
+	fit = maxi(fit, 1)
+	return minf(avail, lead + float(fit) * stride - gap)
+
+
+func _aligned_scroll(value: float, stride: float, max_scroll: float) -> float:
+	if stride <= 0.0:
+		return clampf(value, 0.0, max_scroll)
+	return clampf(roundf(value / stride) * stride, 0.0, max_scroll)
+
+
+func _scroll_to_show(slot: int, cell: float, gap: float, clip_w: float, max_scroll: float, current: float) -> float:
+	var stride := cell + gap
+	var left := 4.0 + float(slot) * stride
+	var right := left + cell
+	var scroll := clampf(current, 0.0, max_scroll)
+	if left < scroll:
+		scroll = left - 4.0
+	elif right > scroll + clip_w:
+		scroll = right - clip_w
+	scroll = _aligned_scroll(scroll, stride, max_scroll)
+	var guard := 0
+	while guard < 80:
+		guard += 1
+		var shown_left := left - scroll
+		var shown_right := right - scroll
+		if shown_left >= -0.5 and shown_right <= clip_w + 0.5:
+			break
+		if shown_left < -0.5 and scroll > 0.0:
+			scroll = maxf(0.0, scroll - stride)
+		elif shown_right > clip_w + 0.5 and scroll < max_scroll:
+			scroll = minf(max_scroll, scroll + stride)
+		else:
+			break
+	return clampf(scroll, 0.0, max_scroll)
 
 
 func _make_hat_price(cell_w: float, price_h: float, amount: int = 0) -> Control:
@@ -1131,6 +1204,7 @@ func _end_hat_drag(pos: Vector2) -> void:
 		return
 	_hat_pressing = false
 	if _hat_dragged:
+		_start_hat_slide(_aligned_scroll(_hat_scroll_x, _hat_cell + _hat_gap, _hat_max_scroll))
 		return
 	_click_hat_at(pos)
 
@@ -1246,7 +1320,7 @@ func _layout_personal_best() -> void:
 	var icon_top := _fish_icon_rest_top()
 	var bob := 8.0
 	var band_top := plate_bottom + 6.0
-	var band_bottom := icon_top - bob - 6.0
+	var band_bottom := icon_top - bob - (26.0 if _desktop_web_layout() else 6.0)
 	if band_bottom < band_top + 16.0:
 		band_top = plate_bottom + 2.0
 		band_bottom = icon_top - 2.0
@@ -1453,6 +1527,7 @@ func _end_fish_drag(pos: Vector2) -> void:
 		return
 	_fish_pressing = false
 	if _fish_dragged:
+		_start_fish_slide(_aligned_scroll(_fish_scroll_x, _fish_cell + _fish_gap, _fish_max_scroll))
 		return
 	_click_fish_at(pos)
 
@@ -1861,7 +1936,7 @@ func _layout_scores() -> void:
 		return
 	# The plate covers the portrait screen. Name length must not change this rect.
 	var screen := RR.screen_size()
-	var plate := RR.fullscreen_plate(Vector2(SCORE_W, SCORE_H), screen, SCORE_KEEP, Vector2(0.5, 0.5))
+	var plate := RR.uniform_fit(Vector2(SCORE_W, SCORE_H), screen, Vector4.ZERO) if _desktop_web_layout() else RR.fullscreen_plate(Vector2(SCORE_W, SCORE_H), screen, SCORE_KEEP, Vector2(0.5, 0.5))
 	_score_scale = Vector2(plate.size.x / SCORE_W, plate.size.y / SCORE_H)
 	_score_pos = plate.position
 	_score_card.stretch_mode = TextureRect.STRETCH_SCALE
@@ -2200,6 +2275,8 @@ func _on_menu_missions() -> void:
 
 
 func _mode_cover_rect(screen: Vector2) -> Rect2:
+	if _desktop_web_layout():
+		return RR.uniform_fit(Vector2(MODE_W, MODE_H), screen, Vector4.ZERO)
 	return RR.fullscreen_plate(Vector2(MODE_W, MODE_H), screen, MODE_KEEP, Vector2(0.5, 1.0))
 
 

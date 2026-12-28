@@ -9,16 +9,13 @@ var _floor: Area2D
 const BUBBLE_POOL := 15
 const BUBBLE_FADE_IN := 0.4
 const BUBBLE_FADE_OUT := 0.55
-# Single bubbles cropped from the existing bubbles_small sheet.
-const BUBBLE_REGIONS: Array[Rect2] = [
-	Rect2(28, 1, 32, 33),
-	Rect2(54, 38, 46, 44),
-	Rect2(1, 53, 30, 40),
-	Rect2(38, 93, 40, 40),
+# Full bubbles traced from the source sheet, including the soft rim.
+const BUBBLE_IDS: PackedStringArray = [
+	"bubble_full_0", "bubble_full_1", "bubble_full_2", "bubble_full_3",
 ]
 
 var _bubbles: Array[Sprite2D] = []
-var _bubble_art: Array[AtlasTexture] = []
+var _bubble_art: Array[Texture2D] = []
 var _bubble_x := PackedFloat32Array()
 var _bubble_y := PackedFloat32Array()
 var _bubble_speed := PackedFloat32Array()
@@ -36,6 +33,16 @@ var _last_bubble_x := -999.0
 var _last_scroll := 0.0
 var _bg_layer: CanvasLayer
 var _bg: Sprite2D
+var _backdrops: Array[Sprite2D] = []
+var _backdrop_ids: PackedInt32Array = PackedInt32Array()
+var _backdrop_tex: Array[Texture2D] = []
+var _bg_scroll := 0.0
+var _bg_scale := 1.0
+var _bg_tile_w := 720.0
+var _bg_origin_y := 0.0
+var _follow_scroll := 0.0
+var _tiles_consumed := 0
+var _visual_rng := RandomNumberGenerator.new()
 var _shark: Sprite2D
 var _shark_active := false
 var _shark_wait := 0.0
@@ -43,8 +50,22 @@ var _shark_speed := 0.0
 var _shark_bob := 0.0
 var _shark_y := 0.0
 var _shark_rng := RandomNumberGenerator.new()
+var _ambient_sharks := true
+var _school_rng := RandomNumberGenerator.new()
+var _school_wait := 0.0
+var _schools: Array[Dictionary] = []
+var _school_fish: Array[Sprite2D] = []
 var _depth_blend := 0.0
 var _dive_fall := 0.0
+
+const BACKDROP_IDS: PackedStringArray = [
+	"bg_01", "bg_02", "bg_03", "bg_04", "bg_05", "bg_06",
+	"bg_07", "bg_08", "bg_09", "bg_10", "bg_11", "bg_12",
+]
+const BACKDROP_SPEED := 0.25
+const BACKDROP_POOL := 4
+const SCHOOL_POOL := 2
+const SCHOOL_FISH_MAX := 7
 
 
 func _ready() -> void:
@@ -61,13 +82,22 @@ func _build_backdrop() -> void:
 	_bg_layer = CanvasLayer.new()
 	_bg_layer.layer = -20
 	add_child(_bg_layer)
-	var tex := Sprites.tex("background")
-	_bg = Sprite2D.new()
-	_bg.texture = tex
-	_bg.centered = true
-	_bg.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	_bg_layer.add_child(_bg)
+	_visual_rng.randomize()
+	_load_backdrops()
+	for i in BACKDROP_POOL:
+		var spr := Sprite2D.new()
+		spr.centered = false
+		spr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		spr.texture_repeat = CanvasItem.TEXTURE_REPEAT_DISABLED
+		spr.z_index = 0
+		spr.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		_bg_layer.add_child(spr)
+		_backdrops.append(spr)
+		_backdrop_ids.append(-1)
+	_bg = _backdrops[0]
+	_seed_backdrop_strip()
 	_build_shark()
+	_build_schools()
 
 
 func _build_ceiling() -> void:
@@ -105,14 +135,7 @@ func _build_ground() -> void:
 
 func apply_screen_layout() -> void:
 	var bottom := RR.screen_bottom()
-	if _bg:
-		var tex := _bg.texture
-		if tex:
-			var sink := RR.BG_SINK
-			var scale := maxf(RR.VIEW_W / float(tex.get_width()), (bottom + sink) / float(tex.get_height()))
-			_bg.scale = Vector2(scale, scale)
-			var drawn_h := float(tex.get_height()) * scale
-			_bg.position = Vector2(RR.VIEW_W * 0.5, bottom + sink - drawn_h * 0.5)
+	_layout_backdrops(bottom)
 	if _ground_a and _ground_a.texture:
 		var gy := bottom - _ground_a.texture.get_height() * _ground_a.scale.y + RR.GROUND_BLEED
 		_ground_a.position.y = gy
@@ -137,8 +160,10 @@ func _tile(tex: Texture2D, y: float, scale: float, z: int) -> Sprite2D:
 
 func set_depth_blend(amount: float) -> void:
 	_depth_blend = clampf(amount, 0.0, 1.0)
-	if _bg:
-		_bg.modulate = Color(1, 1, 1).lerp(Color(0.42, 0.6, 0.86), _depth_blend)
+	var tint := Color(1, 1, 1).lerp(Color(0.42, 0.6, 0.86), _depth_blend)
+	for spr in _backdrops:
+		spr.modulate = tint
+	_tint_schools()
 	var ground_alpha := 1.0 - _depth_blend
 	if _ground_a:
 		_ground_a.modulate.a = ground_alpha
@@ -151,8 +176,10 @@ func set_depth_blend(amount: float) -> void:
 		_ceiling.set_deferred("monitorable", bounds)
 	if _floor and _floor.monitorable != bounds:
 		_floor.set_deferred("monitorable", bounds)
-	if _shark and _depth_blend > 0.2:
+	if _shark and (_depth_blend > 0.2 or not _ambient_sharks):
 		_shark.visible = false
+	if _depth_blend > 0.2:
+		_hide_schools()
 
 
 func set_dive_fall(speed: float) -> void:
@@ -160,7 +187,15 @@ func set_dive_fall(speed: float) -> void:
 
 
 func follow(scroll: float) -> void:
+	var step := scroll - _follow_scroll
+	if step < -1.0:
+		_bg_scroll = 0.0
+		_tiles_consumed = 0
+	elif step > 0.0:
+		_bg_scroll += step * BACKDROP_SPEED
+	_follow_scroll = scroll
 	_scroll = scroll
+	_place_backdrops()
 	if _ground_a == null or _ground_a.texture == null:
 		return
 	var gw := _ground_a.texture.get_width() * _ground_a.scale.x
@@ -205,6 +240,7 @@ func tick_decor(delta: float) -> void:
 			_spawn_bubble_group()
 			_bubble_group_wait = _bubble_rng.randf_range(0.5, 2.5)
 	_tick_shark(delta)
+	_tick_schools(delta)
 
 
 func set_ambient_bubbles(on: bool) -> void:
@@ -222,16 +258,15 @@ func clear_bubbles() -> void:
 
 
 func _build_bubbles() -> void:
-	var tex := Sprites.tex("bubbles_small")
-	if tex == null:
-		return
 	_bubble_rng.randomize()
-	for region in BUBBLE_REGIONS:
-		var art := AtlasTexture.new()
-		art.atlas = tex
-		art.region = region
-		art.filter_clip = true
-		_bubble_art.append(art)
+	for id in BUBBLE_IDS:
+		var art := Sprites.tex(id)
+		if art == null:
+			art = load("res://assets/sprites/%s.png" % id) as Texture2D
+		if art:
+			_bubble_art.append(art)
+	if _bubble_art.is_empty():
+		return
 	for i in BUBBLE_POOL:
 		var spr := Sprite2D.new()
 		spr.texture = _bubble_art[0]
@@ -283,7 +318,7 @@ func _free_bubble() -> int:
 func _spawn_bubble(i: int, group_x: float, group_y: float) -> void:
 	var art := _bubble_art[_bubble_rng.randi_range(0, _bubble_art.size() - 1)]
 	var draw_h := _bubble_rng.randf_range(14.0, 28.0)
-	var region_h := maxf(art.region.size.y, 1.0)
+	var region_h := maxf(float(art.get_height()), 1.0)
 	_bubble_x[i] = clampf(group_x + _bubble_rng.randf_range(-16.0, 16.0), 28.0, RR.VIEW_W - 28.0)
 	_bubble_y[i] = clampf(group_y + _bubble_rng.randf_range(-18.0, 22.0), RR.PLAY_TOP + 36.0, RR.screen_bottom() - 24.0)
 	_bubble_speed[i] = _bubble_rng.randf_range(28.0, 62.0)
@@ -325,10 +360,150 @@ func _build_shark() -> void:
 	_shark_wait = _shark_rng.randf_range(3.5, 9.0)
 
 
+func set_ambient_sharks(enabled: bool) -> void:
+	_ambient_sharks = enabled
+	if not enabled and _shark:
+		_shark.visible = false
+		_shark_active = false
+		_shark_wait = _shark_rng.randf_range(8.0, 16.0)
+
+
+func backdrop_tile_width() -> float:
+	return _bg_tile_w
+
+
+func backdrop_scale() -> float:
+	return _bg_scale
+
+
+func backdrop_scroll() -> float:
+	return _bg_scroll
+
+
+func backdrop_indices() -> PackedInt32Array:
+	return _backdrop_ids.duplicate()
+
+
+func backdrop_sprites() -> Array[Sprite2D]:
+	return _backdrops
+
+
+func school_count() -> int:
+	var live := 0
+	for school in _schools:
+		if bool(school.get("live", false)):
+			live += 1
+	return live
+
+
+func school_sprites() -> Array[Sprite2D]:
+	return _school_fish
+
+
+func ambient_shark() -> Sprite2D:
+	return _shark
+
+
+func ambient_sharks_enabled() -> bool:
+	return _ambient_sharks
+
+
+func force_school_spawn() -> void:
+	_school_wait = 0.0
+	_spawn_school()
+
+
+func _load_backdrops() -> void:
+	_backdrop_tex.clear()
+	var sprites := get_node_or_null("/root/Sprites")
+	for id in BACKDROP_IDS:
+		var tex: Texture2D = null
+		if sprites and sprites.has_method("tex"):
+			tex = sprites.tex(id)
+		if tex == null:
+			tex = load("res://assets/sprites/%s.png" % id) as Texture2D
+		_backdrop_tex.append(tex)
+
+
+func _seed_backdrop_strip() -> void:
+	var first := _visual_rng.randi_range(0, BACKDROP_IDS.size() - 1)
+	_backdrop_ids[0] = first
+	for i in range(1, BACKDROP_POOL):
+		_backdrop_ids[i] = _next_backdrop_index(_backdrop_ids[i - 1])
+	_apply_backdrop_textures()
+
+
+func _next_backdrop_index(previous: int) -> int:
+	if BACKDROP_IDS.size() <= 1:
+		return 0
+	var pick := _visual_rng.randi_range(0, BACKDROP_IDS.size() - 2)
+	if pick >= previous:
+		pick += 1
+	return pick
+
+
+func _apply_backdrop_textures() -> void:
+	for i in _backdrops.size():
+		var index := _backdrop_ids[i]
+		if index >= 0 and index < _backdrop_tex.size():
+			_backdrops[i].texture = _backdrop_tex[index]
+			_backdrops[i].visible = _backdrops[i].texture != null
+		else:
+			_backdrops[i].visible = false
+
+
+func _layout_backdrops(bottom: float) -> void:
+	var tex: Texture2D = null
+	for candidate in _backdrop_tex:
+		if candidate:
+			tex = candidate
+			break
+	if tex == null:
+		return
+	var sink := RR.BG_SINK
+	_bg_scale = maxf(RR.VIEW_W / float(tex.get_width()), (bottom + sink) / float(tex.get_height()))
+	_bg_tile_w = float(tex.get_width()) * _bg_scale
+	var drawn_h := float(tex.get_height()) * _bg_scale
+	_bg_origin_y = bottom + sink - drawn_h
+	for spr in _backdrops:
+		spr.scale = Vector2(_bg_scale, _bg_scale)
+	if _bg_tile_w > 1.0:
+		_tiles_consumed = int(floor(_bg_scroll / _bg_tile_w))
+	_place_backdrops()
+
+
+func _place_backdrops() -> void:
+	if _backdrops.is_empty() or _bg_tile_w <= 1.0:
+		return
+	var consumed := int(floor(_bg_scroll / _bg_tile_w))
+	while _tiles_consumed < consumed:
+		_recycle_backdrop()
+		_tiles_consumed += 1
+	var origin := -fposmod(_bg_scroll, _bg_tile_w)
+	for i in _backdrops.size():
+		var spr := _backdrops[i]
+		spr.position = Vector2(origin + float(i) * _bg_tile_w, _bg_origin_y)
+		spr.scale = Vector2(_bg_scale, _bg_scale)
+
+
+func _recycle_backdrop() -> void:
+	if _backdrops.size() < 2:
+		return
+	var left: Sprite2D = _backdrops.pop_front()
+	_backdrops.append(left)
+	var previous := _backdrop_ids[_backdrop_ids.size() - 1]
+	_backdrop_ids.remove_at(0)
+	var next := _next_backdrop_index(previous)
+	_backdrop_ids.append(next)
+	if next >= 0 and next < _backdrop_tex.size():
+		left.texture = _backdrop_tex[next]
+	_bg = _backdrops[0]
+
+
 func _tick_shark(delta: float) -> void:
 	if _shark == null:
 		return
-	if _depth_blend > 0.2:
+	if _depth_blend > 0.2 or not _ambient_sharks:
 		_shark.visible = false
 		return
 	if not _shark_active:
@@ -358,10 +533,10 @@ func _launch_shark() -> void:
 	var half: float = float(_shark.texture.get_width()) * shark_scale * 0.5
 	_shark.scale = Vector2(shark_scale, shark_scale)
 	_shark.flip_h = going_right
-	_shark_speed = _shark_rng.randf_range(26.0, 42.0)
+	_shark_speed = _shark_rng.randf_range(22.0, 48.0)
 	if not going_right:
 		_shark_speed = -_shark_speed
-	_shark_y = _shark_rng.randf_range(RR.VIEW_H * 0.64, RR.VIEW_H * 0.78)
+	_shark_y = _shark_rng.randf_range(RR.PLAY_TOP + 80.0, RR.screen_bottom() - 150.0)
 	_shark_bob = _shark_rng.randf() * TAU
 	if going_right:
 		_shark.position = Vector2(-half - 16.0, _shark_y)
@@ -369,3 +544,173 @@ func _launch_shark() -> void:
 		_shark.position = Vector2(RR.VIEW_W + half + 16.0, _shark_y)
 	_shark.visible = true
 	_shark_active = true
+
+
+func _build_schools() -> void:
+	_school_rng.randomize()
+	_school_wait = _school_rng.randf_range(5.0, 11.0)
+	var sprites := get_node_or_null("/root/Sprites")
+	if sprites and sprites.has_method("tex"):
+		for skin in RR.FISH_IDS:
+			sprites.tex(skin)
+	for s in SCHOOL_POOL:
+		var members: Array[int] = []
+		for i in SCHOOL_FISH_MAX:
+			var spr := Sprite2D.new()
+			spr.centered = true
+			spr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			spr.z_index = 2
+			spr.visible = false
+			spr.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+			_bg_layer.add_child(spr)
+			_school_fish.append(spr)
+			members.append(_school_fish.size() - 1)
+		_schools.append({
+			"live": false,
+			"members": members,
+			"count": 0,
+			"dir": 1.0,
+			"speed": 28.0,
+			"base_y": 400.0,
+			"phase": 0.0,
+			"bob": 0.0,
+		})
+
+
+func _tick_schools(delta: float) -> void:
+	if _depth_blend > 0.2:
+		_hide_schools()
+		return
+	for school in _schools:
+		if not bool(school.get("live", false)):
+			continue
+		_advance_school(school, delta)
+	_school_wait -= delta
+	if _school_wait <= 0.0:
+		_spawn_school()
+		_school_wait = _school_rng.randf_range(8.0, 18.0)
+
+
+func _spawn_school() -> void:
+	var slot := -1
+	for i in _schools.size():
+		if not bool(_schools[i].get("live", false)):
+			slot = i
+			break
+	if slot < 0:
+		return
+	var count := _school_rng.randi_range(3, 7)
+	var going_right := _school_rng.randf() > 0.45
+	var dir := 1.0 if going_right else -1.0
+	var speed := _school_rng.randf_range(18.0, 42.0)
+	var depth := _school_rng.randf_range(0.2, 0.4)
+	var base_y := _school_rng.randf_range(RR.PLAY_TOP + 70.0, RR.screen_bottom() - 180.0)
+	var skin := RR.FISH_IDS[_school_rng.randi_range(0, RR.FISH_IDS.size() - 1)]
+	var formation := _school_rng.randi_range(0, 2)
+	var sprites := get_node_or_null("/root/Sprites")
+	var tex: Texture2D = null
+	if sprites and sprites.has_method("tex"):
+		tex = sprites.tex(skin)
+	if tex == null:
+		tex = load("res://assets/sprites/%s.png" % skin) as Texture2D
+	if tex == null:
+		return
+	var player_scale := _player_draw_scale(skin, tex)
+	var draw_scale := player_scale * depth
+	var half_w := float(tex.get_width()) * draw_scale * 0.5
+	var spacing := _school_rng.randf_range(16.0, 28.0)
+	var school: Dictionary = _schools[slot]
+	var members: Array = school["members"]
+	var span := spacing * float(count - 1)
+	var lead_x := -half_w - span - 12.0 if going_right else RR.VIEW_W + half_w + span + 12.0
+	for i in count:
+		var spr: Sprite2D = _school_fish[int(members[i])]
+		spr.texture = tex
+		spr.scale = Vector2(draw_scale, draw_scale)
+		spr.flip_h = not going_right
+		var alpha := _school_rng.randf_range(0.28, 0.46)
+		spr.modulate = Color(0.42, 0.62, 0.86, alpha)
+		var along := -dir * spacing * float(i)
+		var lift := 0.0
+		if formation == 1:
+			lift = absf(float(i) - float(count - 1) * 0.5) * _school_rng.randf_range(5.0, 9.0)
+		elif formation == 2:
+			lift = sin(float(i) * 0.9) * _school_rng.randf_range(8.0, 16.0)
+		else:
+			lift = sin(float(i) * 1.3) * _school_rng.randf_range(3.0, 8.0)
+		lift += _school_rng.randf_range(-3.0, 3.0)
+		spr.position = Vector2(lead_x + along + _school_rng.randf_range(-3.0, 3.0), base_y + lift)
+		spr.visible = true
+		spr.set_meta("bob", _school_rng.randf() * TAU)
+		spr.set_meta("lift", lift)
+		spr.set_meta("along", along)
+		spr.set_meta("pace", _school_rng.randf_range(0.92, 1.08))
+		spr.set_meta("alpha", alpha)
+	for i in range(count, SCHOOL_FISH_MAX):
+		var spare: Sprite2D = _school_fish[int(members[i])]
+		spare.visible = false
+	school["live"] = true
+	school["count"] = count
+	school["dir"] = dir
+	school["speed"] = speed
+	school["base_y"] = base_y
+	school["phase"] = 0.0
+	school["half"] = half_w
+	_schools[slot] = school
+
+
+func _advance_school(school: Dictionary, delta: float) -> void:
+	var members: Array = school["members"]
+	var count := int(school["count"])
+	var dir := float(school["dir"])
+	var speed := float(school["speed"])
+	var phase := float(school["phase"]) + delta
+	school["phase"] = phase
+	var half := float(school.get("half", 12.0))
+	var gone := true
+	for i in count:
+		var spr: Sprite2D = _school_fish[int(members[i])]
+		var bob := float(spr.get_meta("bob", 0.0)) + delta * 2.1
+		spr.set_meta("bob", bob)
+		var pace := float(spr.get_meta("pace", 1.0))
+		spr.position.x += dir * speed * pace * delta
+		var lift := float(spr.get_meta("lift", 0.0))
+		spr.position.y = float(school["base_y"]) + lift + sin(bob) * 3.5 + sin(bob * 0.55 + float(i)) * 1.6
+		if dir > 0.0:
+			if spr.position.x - half < RR.VIEW_W + 8.0:
+				gone = false
+		elif spr.position.x + half > -8.0:
+			gone = false
+	if gone:
+		for i in count:
+			var spr: Sprite2D = _school_fish[int(members[i])]
+			spr.visible = false
+		school["live"] = false
+		school["count"] = 0
+
+
+func _hide_schools() -> void:
+	for school in _schools:
+		var members: Array = school["members"]
+		for index in members:
+			_school_fish[int(index)].visible = false
+		school["live"] = false
+		school["count"] = 0
+
+
+func _tint_schools() -> void:
+	var fade := 1.0 - _depth_blend
+	var tint := Color(1, 1, 1).lerp(Color(0.42, 0.6, 0.86), _depth_blend)
+	for spr in _school_fish:
+		if not spr.visible:
+			continue
+		var alpha := float(spr.get_meta("alpha", 0.36))
+		spr.modulate = Color(0.42 * tint.r, 0.62 * tint.g, 0.86 * tint.b, alpha * fade)
+
+
+func _player_draw_scale(skin: String, tex: Texture2D) -> float:
+	var tex_size := tex.get_size()
+	var fit := 104.0 / maxf(tex_size.y, 1.0)
+	if RR.FISH_IDS.find(skin) < RR.FREE_FISH:
+		fit = 116.0 / maxf(tex_size.x, 1.0)
+	return RR.FISH_SCALE * fit * 1.16

@@ -4567,6 +4567,13 @@ func _sync_events() -> void:
 	if world:
 		var swimming := now == GameplayEvents.State.NORMAL or now == GameplayEvents.State.RESUME_SWIMMING
 		world.set_ambient_bubbles(swimming)
+		var shark_event := (
+			now == GameplayEvents.State.SHARK_PENDING
+			or now == GameplayEvents.State.SHARK_INTRO
+			or now == GameplayEvents.State.SHARK_ACTIVE
+			or now == GameplayEvents.State.SHARK_CLEANUP
+		)
+		world.set_ambient_sharks(not shark_event)
 	if now == GameplayEvents.State.HARPOON_WARNING and prev != GameplayEvents.State.HARPOON_ACTIVE and _harpoon_beat == 0:
 		_harpoon_round = 0
 		_begin_harpoon_warn()

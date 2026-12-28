@@ -60,6 +60,10 @@ const _UNUSED := {
 # Needed before the first pipe, pause, or death, but not to draw the menu.
 const _GAMEPLAY := {
 	"bubbles_small": true,
+	"bubble_full_0": true,
+	"bubble_full_1": true,
+	"bubble_full_2": true,
+	"bubble_full_3": true,
 	"btn_close": true,
 	"btn_main_menu": true,
 	"btn_play": true,
@@ -86,6 +90,34 @@ const _GAMEPLAY := {
 	"pipe_wood": true,
 	"shark_far": true,
 	"share_overlay": true,
+	"bg_01": true,
+	"bg_02": true,
+	"bg_03": true,
+	"bg_04": true,
+	"bg_05": true,
+	"bg_06": true,
+	"bg_07": true,
+	"bg_08": true,
+	"bg_09": true,
+	"bg_10": true,
+	"bg_11": true,
+	"bg_12": true,
+}
+
+# assets/source is ignored by the importer, so the playable copies live with the sprites.
+const BACKDROP_FILES := {
+	"bg_01": "res://assets/sprites/bg_01.png",
+	"bg_02": "res://assets/sprites/bg_02.png",
+	"bg_03": "res://assets/sprites/bg_03.png",
+	"bg_04": "res://assets/sprites/bg_04.png",
+	"bg_05": "res://assets/sprites/bg_05.png",
+	"bg_06": "res://assets/sprites/bg_06.png",
+	"bg_07": "res://assets/sprites/bg_07.png",
+	"bg_08": "res://assets/sprites/bg_08.png",
+	"bg_09": "res://assets/sprites/bg_09.png",
+	"bg_10": "res://assets/sprites/bg_10.png",
+	"bg_11": "res://assets/sprites/bg_11.png",
+	"bg_12": "res://assets/sprites/bg_12.png",
 }
 
 
@@ -93,6 +125,9 @@ func _ready() -> void:
 	# Names only. The startup screen decodes the menu pictures across frames.
 	# Gameplay pictures start after the menu is up, one import per frame.
 	_boot_ids = _scan_sprite_ids()
+	for id in BACKDROP_FILES.keys():
+		if not _gameplay_ids.has(id):
+			_gameplay_ids.append(id)
 	set_process(false)
 
 
@@ -220,6 +255,8 @@ func _pump_deferred(budget: int) -> void:
 
 
 func sprite_path(id: String) -> String:
+	if BACKDROP_FILES.has(id):
+		return str(BACKDROP_FILES[id])
 	return "res://assets/sprites/%s.png" % id
 
 
@@ -304,7 +341,7 @@ func digit(ch: String) -> Texture2D:
 func _ensure_tex(id: String) -> void:
 	if textures.has(id):
 		return
-	var tex := load("res://assets/sprites/%s.png" % id) as Texture2D
+	var tex := load(sprite_path(id)) as Texture2D
 	if tex:
 		textures[id] = tex
 
